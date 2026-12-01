@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ApocalypseEngine } from '@/lib/game/engine';
 import {
   DEFAULT_META_STATE,
@@ -24,6 +24,7 @@ import {
 import { ArmoryModal } from '@/components/molecules/ArmoryModal';
 import { DockTab } from '@/components/molecules/BuildAndSupportDock';
 import { GameHud } from '@/components/organisms/GameHud';
+import { CombatOverlays } from '@/components/organisms/CombatOverlays';
 import { GameModalOverlay } from '@/components/organisms/GameModalOverlay';
 import { TitleOverlay } from '@/components/organisms/TitleOverlay';
 
@@ -59,6 +60,11 @@ const INITIAL_HUD: GameHudSnapshot = {
   radioAlert: null,
   muted: false,
   controlsDocked: true,
+  banner: null,
+  boss: null,
+  combo: 0,
+  comboTimer: 0,
+  bestCombo: 0,
 };
 
 export function GameShell(): React.ReactElement {
@@ -70,6 +76,8 @@ export function GameShell(): React.ReactElement {
   const [selectedTheater, setSelectedTheater] = useState<TheaterId>(TheaterId.BOOT_CAMP);
   const [armoryOpen, setArmoryOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<DockTab>('build');
+  const attachMinimap = useCallback((c: HTMLCanvasElement | null) => engineRef.current?.attachMinimap(c), []);
+  const minimapClick = useCallback((nx: number, ny: number) => engineRef.current?.focusCameraAt(nx, ny), []);
 
   // Mount isolated WebGL canvas and engine once
   useEffect(() => {
@@ -110,6 +118,9 @@ export function GameShell(): React.ReactElement {
       },
     });
     engineRef.current = engine;
+    if (process.env.NODE_ENV !== "production") {
+      (window as unknown as { __engine?: ApocalypseEngine }).__engine = engine;
+    }
 
     return () => {
       cancelled = true;
@@ -169,6 +180,15 @@ export function GameShell(): React.ReactElement {
           onStartMission: () => handleStartMission(selectedTheater),
           onOpenArmory: () => setArmoryOpen(true),
           onToggleMute: () => engineRef.current?.toggleMute(),
+        })
+      : null,
+
+    // Cinematic banners, boss bar, kill streak, minimap
+    hud.screen === GameScreen.PLAYING || hud.screen === GameScreen.PAUSED
+      ? React.createElement(CombatOverlays, {
+          hud,
+          onAttachMinimap: attachMinimap,
+          onMinimapClick: minimapClick,
         })
       : null,
 

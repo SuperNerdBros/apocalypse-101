@@ -1,5 +1,43 @@
 import * as THREE from 'three';
 import { PixelTextureLibrary } from './textures';
+import { outlineHierarchy, toonMat } from './toon';
+import { buildChibiRecruit, buildChibiZombie } from './chibi';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+/** One merged mesh of individually stacked, slightly irregular sandbags (staggered courses). */
+function sandbagWallGeometry(width: number, rows: number, depthBags: number): THREE.BufferGeometry {
+  const bag = new RoundedBoxGeometry(0.64, 0.24, 0.38, 2, 0.1);
+  const parts: THREE.BufferGeometry[] = [];
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  let seed = 1;
+  const rnd = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let r = 0; r < rows; r++) {
+    const off = (r % 2) * 0.31;
+    const rowDepth = Math.max(1, depthBags - Math.floor(r / 2));
+    for (let d = 0; d < rowDepth; d++) {
+      for (let x = -width / 2 + 0.32 + off; x <= width / 2 - 0.3; x += 0.63) {
+        const g = bag.clone();
+        e.set((rnd() - 0.5) * 0.06, (rnd() - 0.5) * 0.12, (rnd() - 0.5) * 0.06);
+        q.setFromEuler(e);
+        const sc = 0.95 + rnd() * 0.1;
+        m.compose(
+          new THREE.Vector3(x, 0.12 + r * 0.23, (d - (rowDepth - 1) / 2) * 0.4),
+          q,
+          new THREE.Vector3(sc, 1, sc)
+        );
+        g.applyMatrix4(m);
+        parts.push(g);
+      }
+    }
+  }
+  return mergeGeometries(parts);
+}
 import { StructureType, UnitRole, ZombieType } from './types';
 
 export interface AnimatedRigHandles {
@@ -14,6 +52,9 @@ export interface AnimatedRigHandles {
   rightArm?: THREE.Object3D;
   muzzlePoint?: THREE.Object3D;
   searchBeam?: THREE.Mesh;
+  body?: THREE.Object3D;
+  head?: THREE.Object3D;
+  sac?: THREE.Object3D;
   hitMeshes: THREE.Mesh[];
 }
 
@@ -33,6 +74,8 @@ function addShadowDisc(group: THREE.Group, radius: number, tex: THREE.CanvasText
   plane.rotation.x = -Math.PI / 2;
   plane.position.y = 0.03;
   plane.renderOrder = 1;
+  plane.userData.noOutline = true;
+  plane.castShadow = false;
   group.add(plane);
 }
 
@@ -55,87 +98,102 @@ function makePart(
 export function buildCommandHqModel(textures: PixelTextureLibrary): BuiltModel {
   const group = new THREE.Group();
   const hitMeshes: THREE.Mesh[] = [];
-
-  const concreteMat = new THREE.MeshStandardMaterial({
-    map: textures.paradeConcrete,
-    color: 0x8d958c,
-    roughness: 0.88,
-    metalness: 0.08,
-  });
-  const oliveMat = new THREE.MeshStandardMaterial({
-    map: textures.oliveArmor,
-    roughness: 0.65,
-    metalness: 0.25,
-  });
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0x3b434b,
-    roughness: 0.35,
-    metalness: 0.82,
-  });
-  const hazardMat = new THREE.MeshStandardMaterial({
-    map: textures.hazardStripe,
-    roughness: 0.72,
-    metalness: 0.12,
-  });
-  const sandMat = new THREE.MeshStandardMaterial({
-    map: textures.sandbagWeave,
-    roughness: 0.92,
-    metalness: 0.02,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 1.4,
-    roughness: 0.25,
-    metalness: 0.4,
-  });
-
-  // 1. Foundation slab
-  const base = makePart(new THREE.BoxGeometry(5.6, 0.45, 5.6), concreteMat, 0, 0.225, 0);
-  // 2. Main armored bunker hull
-  const body = makePart(new THREE.BoxGeometry(4.4, 2.1, 4.2), oliveMat, 0, 1.5, 0);
-  // 3. Upper command deck
-  const upper = makePart(new THREE.BoxGeometry(3.2, 0.95, 3.0), concreteMat, 0, 3.0, -0.15);
-  // 4. Armored viewport visor
-  const visor = makePart(new THREE.BoxGeometry(2.5, 0.38, 0.35), glowMat, 0, 3.05, 1.38, false);
-  // 5. Blast door + hazard trim
-  const door = makePart(new THREE.BoxGeometry(1.4, 1.55, 0.25), steelMat, 0, 1.22, 2.12);
-  const trim = makePart(new THREE.BoxGeometry(4.5, 0.24, 4.3), hazardMat, 0, 0.56, 0);
-  // 6. Corner sandbag aprons
-  const sbFrontL = makePart(new THREE.BoxGeometry(1.4, 0.65, 0.55), sandMat, -1.65, 0.78, 2.45);
-  const sbFrontR = makePart(new THREE.BoxGeometry(1.4, 0.65, 0.55), sandMat, 1.65, 0.78, 2.45);
-  // 7. Roof AC + Comms mast
-  const mast = makePart(new THREE.CylinderGeometry(0.1, 0.14, 2.1, 6), steelMat, -1.1, 4.4, -0.8);
-  const beacon = makePart(
-    new THREE.SphereGeometry(0.18, 8, 8),
-    new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 2.0,
-      roughness: 0.2,
-    }),
-    -1.1,
-    5.55,
-    -0.8,
-    false
-  );
-
-  // 8. Spinning radar assembly
-  const radar = new THREE.Group();
-  radar.position.set(0.85, 3.6, -0.35);
-  const rPedestal = makePart(new THREE.CylinderGeometry(0.22, 0.28, 0.5, 6), steelMat, 0, 0.25, 0);
-  const rDish = makePart(new THREE.BoxGeometry(1.35, 0.55, 0.16), steelMat, 0, 0.72, 0.15);
-  rDish.rotation.x = -0.25;
-  const rFeed = makePart(new THREE.BoxGeometry(0.18, 0.18, 0.55), glowMat, 0, 0.72, 0.45);
-  radar.add(rPedestal, rDish, rFeed);
-
-  [base, body, upper, visor, door, trim, sbFrontL, sbFrontR, mast, beacon].forEach((m) => {
+  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, hit = true): THREE.Mesh => {
+    const m = makePart(geo, mat, x, y, z);
     group.add(m);
-    hitMeshes.push(m);
-  });
-  group.add(radar);
-  addShadowDisc(group, 3.6, textures.contactShadow);
+    if (hit) hitMeshes.push(m);
+    return m;
+  };
 
+  const concrete = toonMat({ color: 0x8a867c, roughness: 0.95 });
+  const concreteDark = toonMat({ color: 0x6a675f, roughness: 0.95 });
+  const olive = toonMat({ color: 0x4d573a, roughness: 0.8, metalness: 0.15 });
+  const steel = toonMat({ color: 0x3d4145, roughness: 0.45, metalness: 0.7 });
+  const hesco = toonMat({ color: 0x9a907a, roughness: 1.0 });
+  const wire = toonMat({ color: 0x6f7173, roughness: 0.5, metalness: 0.6 });
+  const net = toonMat({ color: 0x3b4429, roughness: 1.0, side: THREE.DoubleSide });
+  const glass = toonMat({ color: 0x1d2a33, emissive: 0x4a90c0, emissiveIntensity: 0.6, roughness: 0.15, metalness: 0.3, clean: true });
+  const red = toonMat({ color: 0xff2a1a, emissive: 0xff2a1a, emissiveIntensity: 3.0, clean: true });
+
+  // Foundation + bunker
+  add(new THREE.BoxGeometry(8.2, 0.4, 8.2), concreteDark, 0, 0.2, 0);
+  add(new THREE.BoxGeometry(5.4, 2.7, 4.6), concrete, -0.6, 1.75, -0.4);
+  const roof = add(new THREE.BoxGeometry(5.9, 0.35, 5.1), concreteDark, -0.6, 3.25, -0.4);
+  roof.rotation.x = 0.04;
+  // Vision slits (glow faintly at night)
+  add(new THREE.BoxGeometry(3.6, 0.22, 0.08), glass, -0.6, 2.45, 1.86, false);
+  add(new THREE.BoxGeometry(0.08, 0.22, 2.6), glass, 2.06, 2.45, -0.4, false);
+  // Blast door + frame
+  add(new THREE.BoxGeometry(1.5, 2.0, 0.3), concreteDark, -1.9, 1.4, 1.95);
+  add(new THREE.BoxGeometry(1.1, 1.75, 0.12), steel, -1.9, 1.28, 2.1);
+
+  // Ops container (TOC) with corrugation ribs
+  add(new THREE.BoxGeometry(2.4, 2.5, 5.6), olive, 2.9, 1.65, -0.2);
+  for (let i = 0; i < 9; i++) add(new THREE.BoxGeometry(2.46, 2.3, 0.06), olive, 2.9, 1.65, -2.7 + i * 0.63, false);
+  add(new THREE.BoxGeometry(0.06, 1.9, 0.9), steel, 1.66, 1.4, 1.6);
+  // Camo net draped over the container
+  const netGeo = new THREE.PlaneGeometry(4.6, 7.4, 10, 14);
+  const np = netGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < np.count; i++) {
+    const x = np.getX(i);
+    const y = np.getY(i);
+    const edge = Math.max(Math.abs(x) / 2.3, Math.abs(y) / 3.7);
+    np.setZ(i, -edge * edge * 1.6 + Math.sin(x * 3 + y * 2) * 0.08);
+  }
+  netGeo.computeVertexNormals();
+  const camo = new THREE.Mesh(netGeo, net);
+  camo.rotation.x = -Math.PI / 2;
+  camo.position.set(2.9, 3.15, -0.2);
+  camo.castShadow = true;
+  camo.receiveShadow = true;
+  group.add(camo);
+
+  // HESCO barrier ring (gap at the front for the door)
+  const hescoGeo = new THREE.BoxGeometry(1.1, 1.4, 1.1);
+  const ring: [number, number][] = [];
+  for (let t = -3.3; t <= 3.31; t += 1.1) {
+    ring.push([t, -3.8]);
+    ring.push([-3.8, t]);
+    ring.push([3.8, t]);
+    if (t > -0.6) ring.push([t, 3.8]);
+  }
+  ring.forEach(([x, z]) => {
+    add(hescoGeo, hesco, x, 0.9, z);
+    add(new THREE.BoxGeometry(1.14, 0.05, 1.14), wire, x, 1.6, z, false);
+  });
+
+  // Comms: two masts with whip antennas, satellite dish, aviation beacon
+  const mast = (x: number, z: number, h: number): void => {
+    add(new THREE.CylinderGeometry(0.06, 0.1, h, 6), steel, x, 3.4 + h / 2, z);
+    add(new THREE.CylinderGeometry(0.015, 0.015, 2.2, 4), steel, x, 3.4 + h + 1.1, z, false);
+  };
+  mast(-2.6, -2.2, 5.5);
+  mast(1.2, -2.4, 3.6);
+  const beacon = add(new THREE.SphereGeometry(0.12, 8, 8), red, -2.6, 9.0, -2.2, false);
+  beacon.castShadow = false;
+  const dish = add(new THREE.SphereGeometry(0.8, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.32), toonMat({ color: 0xd8d6cf, roughness: 0.5, side: THREE.DoubleSide }), -2.2, 3.9, 0.9);
+  dish.rotation.set(-1.0, 0.6, 0);
+  add(new THREE.CylinderGeometry(0.06, 0.06, 0.6, 6), steel, -2.2, 3.6, 0.9, false);
+
+  // Rotating surveillance radar
+  const radar = new THREE.Group();
+  radar.position.set(0.6, 3.4, -1.6);
+  const rPedestal = makePart(new THREE.CylinderGeometry(0.18, 0.24, 0.5, 8), steel, 0, 0.25, 0);
+  const rDish = makePart(new THREE.BoxGeometry(1.5, 0.45, 0.1), toonMat({ color: 0x9a9c98, roughness: 0.4, metalness: 0.6 }), 0, 0.75, 0.1);
+  rDish.rotation.x = -0.25;
+  radar.add(rPedestal, rDish);
+  group.add(radar);
+
+  // Generator + fuel drums + sandbags at the door
+  add(new THREE.BoxGeometry(1.4, 1.0, 0.9), olive, 2.6, 0.9, 3.0);
+  add(new THREE.CylinderGeometry(0.06, 0.06, 0.9, 6), steel, 3.1, 1.8, 3.0, false);
+  const drum = new THREE.CylinderGeometry(0.3, 0.3, 0.9, 12);
+  [[1.3, 3.1, 0x5a6a3a], [0.7, 3.2, 0x7a2a22], [1.0, 2.6, 0x5a6a3a]].forEach(([x, z, c]) => add(drum, toonMat({ color: c, roughness: 0.6, metalness: 0.4 }), x, 0.85, z, false));
+  const sand = toonMat({ map: textures.sandbagWeave });
+  add(sandbagWallGeometry(1.9, 3, 2), sand, -3.0, 0.4, 2.9);
+  add(sandbagWallGeometry(1.6, 3, 2), sand, -0.4, 0.4, 3.0);
+
+  addShadowDisc(group, 4.6, textures.contactShadow);
   return { group, handles: { radar, hitMeshes } };
 }
 
@@ -148,41 +206,39 @@ export function buildStructureModel(
   const hitMeshes: THREE.Mesh[] = [];
   const handles: AnimatedRigHandles = { hitMeshes };
 
-  const sandMat = new THREE.MeshStandardMaterial({
+  const sandMat = toonMat({
     map: textures.sandbagWeave,
     color: level >= 2 ? 0x9aa39c : 0xcbb68a,
     roughness: 0.92,
     metalness: level >= 2 ? 0.18 : 0.02,
   });
-  const oliveMat = new THREE.MeshStandardMaterial({
+  const oliveMat = toonMat({
     map: textures.oliveArmor,
     color: level >= 3 ? 0x738a5e : 0x5c6e4a,
     roughness: 0.62,
     metalness: 0.28,
   });
-  const gunMetal = new THREE.MeshStandardMaterial({
+  const gunMetal = toonMat({
     color: level >= 3 ? 0x62707d : 0x2d343b,
     roughness: 0.3,
     metalness: 0.85,
   });
-  const hazardMat = new THREE.MeshStandardMaterial({
+  const hazardMat = toonMat({
     map: textures.hazardStripe,
     roughness: 0.7,
     metalness: 0.12,
   });
-  const woodMat = new THREE.MeshStandardMaterial({
+  const woodMat = toonMat({
     map: textures.woodCrate,
     roughness: 0.84,
     metalness: 0.05,
   });
 
   if (type === StructureType.SANDBAG) {
-    const base = makePart(new THREE.BoxGeometry(3.2, 0.55, 1.35), sandMat, 0, 0.275, 0);
-    const mid = makePart(new THREE.BoxGeometry(3.0, 0.5, 1.15), sandMat, 0, 0.78, 0);
-    const cap = makePart(new THREE.BoxGeometry(2.7, 0.35, 0.9), level >= 2 ? oliveMat : sandMat, 0, 1.18, 0);
-    const postL = makePart(new THREE.BoxGeometry(0.24, 1.45, 0.24), gunMetal, -1.5, 0.72, 0);
-    const postR = makePart(new THREE.BoxGeometry(0.24, 1.45, 0.24), gunMetal, 1.5, 0.72, 0);
-    [base, mid, cap, postL, postR].forEach((m) => {
+    const bags = makePart(sandbagWallGeometry(3.3, 4 + level, 3), sandMat, 0, 0, 0);
+    const postL = makePart(new THREE.BoxGeometry(0.12, 1.6, 0.12), gunMetal, -1.7, 0.8, 0.55);
+    const postR = makePart(new THREE.BoxGeometry(0.12, 1.6, 0.12), gunMetal, 1.7, 0.8, 0.55);
+    [bags, postL, postR].forEach((m) => {
       group.add(m);
       hitMeshes.push(m);
     });
@@ -205,7 +261,7 @@ export function buildStructureModel(
     }
     const mine = makePart(
       new THREE.CylinderGeometry(0.32, 0.36, 0.16, 8),
-      new THREE.MeshStandardMaterial({ color: 0xb91c1c, emissive: 0x7f1d1d, emissiveIntensity: 0.7, roughness: 0.4, metalness: 0.5 }),
+      toonMat({ color: 0xb91c1c, emissive: 0x7f1d1d, emissiveIntensity: 0.7, roughness: 0.4, metalness: 0.5 }),
       0,
       0.16,
       0.65
@@ -267,7 +323,7 @@ export function buildStructureModel(
     const turret = new THREE.Group();
     turret.position.set(0, 3.55, 0);
     const housing = makePart(new THREE.BoxGeometry(0.95, 0.75, 0.85), oliveMat, 0, 0.2, 0);
-    const lensMat = new THREE.MeshStandardMaterial({
+    const lensMat = toonMat({
       color: 0xfff8d6,
       emissive: 0xfef08a,
       emissiveIntensity: 2.2,
@@ -292,6 +348,7 @@ export function buildStructureModel(
     [base, tower, gen, housing, lens].forEach((m) => hitMeshes.push(m));
     group.add(base, tower, gen, turret);
     handles.turret = turret;
+    beam.userData.noOutline = true;
     handles.searchBeam = beam;
     addShadowDisc(group, 1.6, textures.contactShadow);
   } else if (type === StructureType.AMMO_DEPOT) {
@@ -314,7 +371,7 @@ export function buildStructureModel(
     const cabin = makePart(new THREE.BoxGeometry(1.75, 1.15, 1.55), oliveMat, 0, 0.92, 0);
     const screen = makePart(
       new THREE.BoxGeometry(0.75, 0.4, 0.12),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5, roughness: 0.2 }),
+      toonMat({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.5, roughness: 0.2 }),
       0,
       1.0,
       0.79,
@@ -327,7 +384,7 @@ export function buildStructureModel(
     dish.rotation.x = Math.PI / 3;
     const tip = makePart(
       new THREE.SphereGeometry(0.16, 6, 6),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 2 }),
+      toonMat({ color: 0x38bdf8, emissive: 0x38bdf8, emissiveIntensity: 2 }),
       0,
       0.55,
       0.72,
@@ -339,7 +396,7 @@ export function buildStructureModel(
     handles.radar = radar;
     addShadowDisc(group, 1.8, textures.contactShadow);
   } else if (type === StructureType.MED_TENT) {
-    const medMat = new THREE.MeshStandardMaterial({
+    const medMat = toonMat({
       map: textures.medCanvas,
       roughness: 0.88,
       metalness: 0.04,
@@ -357,7 +414,7 @@ export function buildStructureModel(
     );
     const lantern = makePart(
       new THREE.BoxGeometry(0.32, 0.32, 0.32),
-      new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 1.4 }),
+      toonMat({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 1.4 }),
       0,
       2.3,
       0,
@@ -370,6 +427,7 @@ export function buildStructureModel(
     addShadowDisc(group, 1.9, textures.contactShadow);
   }
 
+  outlineHierarchy(group, 0.04);
   return { group, handles };
 }
 
@@ -378,12 +436,12 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
   const hitMeshes: THREE.Mesh[] = [];
   const handles: AnimatedRigHandles = { hitMeshes };
 
-  const oliveMat = new THREE.MeshStandardMaterial({
+  const oliveMat = toonMat({
     map: textures.oliveArmor,
     roughness: 0.62,
     metalness: 0.24,
   });
-  const gunMetal = new THREE.MeshStandardMaterial({
+  const gunMetal = toonMat({
     color: 0x252c33,
     roughness: 0.3,
     metalness: 0.85,
@@ -395,7 +453,7 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
     const treadR = makePart(new THREE.BoxGeometry(0.55, 0.72, 4.3), gunMetal, 1.28, 0.42, 0);
     const glacis = makePart(new THREE.BoxGeometry(2.4, 0.45, 0.85), oliveMat, 0, 1.15, 1.55);
     glacis.rotation.x = 0.35;
-    const lightMat = new THREE.MeshStandardMaterial({
+    const lightMat = toonMat({
       color: 0xfef08a,
       emissive: 0xfef08a,
       emissiveIntensity: 2.0,
@@ -418,16 +476,17 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
     handles.turret = turret;
     handles.muzzlePoint = muzzle;
     addShadowDisc(group, 2.5, textures.contactShadow);
+    outlineHierarchy(group, 0.04);
     return { group, handles };
   }
 
   if (role === UnitRole.PATROL_BOAT) {
-    const navalGray = new THREE.MeshStandardMaterial({
+    const navalGray = toonMat({
       color: 0x526270,
       roughness: 0.48,
       metalness: 0.45,
     });
-    const deckMat = new THREE.MeshStandardMaterial({
+    const deckMat = toonMat({
       color: 0x38444f,
       roughness: 0.72,
       metalness: 0.25,
@@ -439,7 +498,7 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
     const cabin = makePart(new THREE.BoxGeometry(1.65, 1.05, 1.85), navalGray, 0, 1.25, -0.45);
     const glass = makePart(
       new THREE.BoxGeometry(1.45, 0.38, 0.14),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.0, roughness: 0.15 }),
+      toonMat({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.0, roughness: 0.15 }),
       0,
       1.42,
       0.48,
@@ -461,16 +520,17 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
     handles.turret = turret;
     handles.radar = radar;
     handles.muzzlePoint = muzzle;
+    outlineHierarchy(group, 0.04);
     return { group, handles };
   }
 
   if (role === UnitRole.GUNSHIP) {
-    const bodyMat = new THREE.MeshStandardMaterial({
+    const bodyMat = toonMat({
       color: 0x3b483d,
       roughness: 0.46,
       metalness: 0.45,
     });
-    const canopyMat = new THREE.MeshStandardMaterial({
+    const canopyMat = toonMat({
       color: 0x38bdf8,
       emissive: 0x0369a1,
       emissiveIntensity: 0.9,
@@ -511,163 +571,24 @@ export function buildUnitModel(role: UnitRole, textures: PixelTextureLibrary): B
     handles.rotorMain = rotorMain;
     handles.rotorTail = rotorTail;
     handles.muzzlePoint = muzzle;
+    outlineHierarchy(group, 0.04);
     return { group, handles };
   }
 
-  // Infantry Recruit (4 distinct roles with accent colors & weapon silhouettes)
-  const accentMap: Record<string, number> = {
-    [UnitRole.RIFLEMAN]: 0x38bdf8,
-    [UnitRole.BREACHER]: 0xf97316,
-    [UnitRole.ENGINEER]: 0xfacc15,
-    [UnitRole.MARKSMAN]: 0x4ade80,
-  };
-  const accentColor = accentMap[role] ?? 0x38bdf8;
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: accentColor,
-    roughness: 0.45,
-    metalness: 0.25,
-    emissive: accentColor,
-    emissiveIntensity: 0.22,
-  });
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xd9a782,
-    roughness: 0.85,
-    metalness: 0.02,
-  });
-  const bootsMat = new THREE.MeshStandardMaterial({
-    color: 0x262626,
-    roughness: 0.78,
-    metalness: 0.12,
-  });
-
-  const leftLeg = makePart(new THREE.BoxGeometry(0.24, 0.56, 0.24), bootsMat, -0.15, 0.28, 0);
-  const rightLeg = makePart(new THREE.BoxGeometry(0.24, 0.56, 0.24), bootsMat, 0.15, 0.28, 0);
-  const torso = makePart(new THREE.BoxGeometry(0.62, 0.68, 0.36), oliveMat, 0, 0.88, 0);
-  const vest = makePart(new THREE.BoxGeometry(0.66, 0.44, 0.42), accentMat, 0, 0.92, 0);
-  const pack = makePart(new THREE.BoxGeometry(0.44, 0.5, 0.24), bootsMat, 0, 0.92, -0.28);
-  const head = makePart(new THREE.BoxGeometry(0.42, 0.42, 0.42), skinMat, 0, 1.44, 0);
-  const helmet = makePart(new THREE.BoxGeometry(0.5, 0.26, 0.5), oliveMat, 0, 1.62, 0);
-  const visor = makePart(new THREE.BoxGeometry(0.38, 0.12, 0.1), accentMat, 0, 1.48, 0.22, false);
-
-  const weaponLen =
-    role === UnitRole.MARKSMAN ? 1.35 : role === UnitRole.BREACHER ? 0.82 : 1.02;
-  const gun = makePart(new THREE.BoxGeometry(0.14, 0.18, weaponLen), gunMetal, 0.34, 0.92, weaponLen * 0.42);
-  const muzzle = new THREE.Object3D();
-  muzzle.position.set(0.34, 0.95, weaponLen + 0.1);
-
-  [leftLeg, rightLeg, torso, vest, pack, head, helmet, visor, gun].forEach((m) => {
-    group.add(m);
-    hitMeshes.push(m);
-  });
-  group.add(muzzle);
-  handles.leftLeg = leftLeg;
-  handles.rightLeg = rightLeg;
-  handles.muzzlePoint = muzzle;
-  addShadowDisc(group, 0.68, textures.contactShadow);
-
-  return { group, handles };
+  return buildChibiRecruit(role);
 }
 
 export function buildZombieModel(type: ZombieType, textures: PixelTextureLibrary): BuiltModel {
-  const group = new THREE.Group();
-  const hitMeshes: THREE.Mesh[] = [];
-  const handles: AnimatedRigHandles = { hitMeshes };
-
-  let scale = 1.0;
-  let skinHex = 0x6f8760;
-  let clothesHex = 0x3b403c;
-  let eyeHex = 0xef4444;
-
-  if (type === ZombieType.SPRINTER) {
-    scale = 0.94;
-    skinHex = 0x7c6f65;
-    clothesHex = 0x7f1d1d;
-    eyeHex = 0xfbbf24;
-  } else if (type === ZombieType.SPITTER) {
-    scale = 1.04;
-    skinHex = 0x5d8252;
-    clothesHex = 0x26382b;
-    eyeHex = 0x84cc16;
-  } else if (type === ZombieType.BREACHER) {
-    scale = 1.48;
-    skinHex = 0x57615a;
-    clothesHex = 0x1f2937;
-    eyeHex = 0xf97316;
-  } else if (type === ZombieType.PACK_ALPHA) {
-    scale = 1.85;
-    skinHex = 0x3b2a33;
-    clothesHex = 0x1a131a;
-    eyeHex = 0xff2a55;
-  }
-
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinHex, roughness: 0.85, metalness: 0.05 });
-  const clothMat = new THREE.MeshStandardMaterial({ color: clothesHex, roughness: 0.9, metalness: 0.08 });
-  const eyeMat = new THREE.MeshStandardMaterial({
-    color: eyeHex,
-    emissive: eyeHex,
-    emissiveIntensity: 2.2,
-    roughness: 0.2,
-  });
-
-  const leftLeg = makePart(new THREE.BoxGeometry(0.24, 0.56, 0.24), clothMat, -0.16, 0.28, 0);
-  const rightLeg = makePart(new THREE.BoxGeometry(0.24, 0.56, 0.24), clothMat, 0.16, 0.28, 0);
-  const torso = makePart(new THREE.BoxGeometry(0.62, 0.7, 0.36), clothMat, 0, 0.88, 0.06);
-  torso.rotation.x = 0.18;
-  const head = makePart(new THREE.BoxGeometry(0.44, 0.44, 0.44), skinMat, 0, 1.44, 0.12);
-  const eyes = makePart(new THREE.BoxGeometry(0.32, 0.09, 0.08), eyeMat, 0, 1.48, 0.34, false);
-  const leftArm = makePart(new THREE.BoxGeometry(0.2, 0.2, 0.72), skinMat, -0.4, 1.05, 0.38);
-  const rightArm = makePart(new THREE.BoxGeometry(0.2, 0.2, 0.72), skinMat, 0.4, 1.05, 0.38);
-
-  [leftLeg, rightLeg, torso, head, eyes, leftArm, rightArm].forEach((m) => {
-    group.add(m);
-    hitMeshes.push(m);
-  });
-
-  if (type === ZombieType.SPITTER) {
-    const sacMat = new THREE.MeshStandardMaterial({
-      color: 0x84cc16,
-      emissive: 0x65a30d,
-      emissiveIntensity: 1.5,
-      roughness: 0.32,
-    });
-    const sac = makePart(new THREE.SphereGeometry(0.36, 7, 7), sacMat, 0, 1.05, -0.26);
-    group.add(sac);
-    hitMeshes.push(sac);
-  } else if (type === ZombieType.BREACHER) {
-    const armorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.35, metalness: 0.8 });
-    const shield = makePart(new THREE.BoxGeometry(0.75, 1.1, 0.16), armorMat, -0.45, 0.88, 0.55);
-    const helm = makePart(new THREE.BoxGeometry(0.54, 0.34, 0.54), armorMat, 0, 1.58, 0.12);
-    group.add(shield, helm);
-    hitMeshes.push(shield, helm);
-  } else if (type === ZombieType.PACK_ALPHA) {
-    const hornMat = new THREE.MeshStandardMaterial({
-      color: 0xe11d48,
-      emissive: 0x9f1239,
-      emissiveIntensity: 1.4,
-      roughness: 0.35,
-    });
-    const hornL = makePart(new THREE.ConeGeometry(0.12, 0.45, 5), hornMat, -0.22, 1.82, 0.12);
-    const hornR = makePart(new THREE.ConeGeometry(0.12, 0.45, 5), hornMat, 0.22, 1.82, 0.12);
-    const spine = makePart(new THREE.BoxGeometry(0.24, 0.8, 0.26), hornMat, 0, 1.12, -0.24);
-    group.add(hornL, hornR, spine);
-    hitMeshes.push(hornL, hornR, spine);
-  }
-
-  group.scale.setScalar(scale);
-  handles.leftLeg = leftLeg;
-  handles.rightLeg = rightLeg;
-  handles.leftArm = leftArm;
-  handles.rightArm = rightArm;
-  addShadowDisc(group, 0.62, textures.contactShadow);
-
-  return { group, handles };
+  const built = buildChibiZombie(type);
+  addShadowDisc(built.group, 0.62, textures.contactShadow);
+  return built;
 }
 
 export function buildStrikeJetModel(): THREE.Group {
   const group = new THREE.Group();
-  const jetMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.38, metalness: 0.72 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.15, metalness: 0.8 });
-  const glowMat = new THREE.MeshStandardMaterial({
+  const jetMat = toonMat({ color: 0x64748b, roughness: 0.38, metalness: 0.72 });
+  const canopyMat = toonMat({ color: 0x38bdf8, roughness: 0.15, metalness: 0.8 });
+  const glowMat = toonMat({
     color: 0xf97316,
     emissive: 0xf97316,
     emissiveIntensity: 3.0,
@@ -697,10 +618,10 @@ export function buildOffshoreFleetGroup(): {
   destroyerMuzzleWorldPos: THREE.Vector3;
 } {
   const fleet = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.45 });
-  const deckMat = new THREE.MeshStandardMaterial({ color: 0x262f38, roughness: 0.82, metalness: 0.15 });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
-  const beaconMat = new THREE.MeshStandardMaterial({
+  const hullMat = toonMat({ color: 0x475569, roughness: 0.55, metalness: 0.45 });
+  const deckMat = toonMat({ color: 0x262f38, roughness: 0.82, metalness: 0.15 });
+  const stripeMat = toonMat({ color: 0xe2e8f0, roughness: 0.7 });
+  const beaconMat = toonMat({
     color: 0xf59e0b,
     emissive: 0xf59e0b,
     emissiveIntensity: 2.2,
@@ -708,7 +629,8 @@ export function buildOffshoreFleetGroup(): {
 
   // Aircraft Carrier silhouette offshore
   const carrier = new THREE.Group();
-  carrier.position.set(-22, 0, 56);
+  carrier.position.set(-110, -0.5, 175);
+  carrier.scale.setScalar(2.6);
   carrier.rotation.y = 0.16;
   const cHull = makePart(new THREE.BoxGeometry(34, 3.8, 9.5), hullMat, 0, 1.8, 0, false, false);
   const cDeck = makePart(new THREE.BoxGeometry(37, 0.55, 11.2), deckMat, 0, 3.9, 0, false, false);
@@ -720,7 +642,8 @@ export function buildOffshoreFleetGroup(): {
 
   // Arleigh Burke Destroyer silhouette offshore
   const destroyer = new THREE.Group();
-  destroyer.position.set(22, 0, 48);
+  destroyer.position.set(85, -0.3, 150);
+  destroyer.scale.setScalar(2.2);
   destroyer.rotation.y = -0.22;
   const dHull = makePart(new THREE.BoxGeometry(19, 2.4, 4.6), hullMat, 0, 1.1, 0, false, false);
   const dBridge = makePart(new THREE.BoxGeometry(5.2, 3.4, 3.2), hullMat, -1.5, 3.6, 0, false, false);
@@ -731,20 +654,24 @@ export function buildOffshoreFleetGroup(): {
   destroyer.add(dHull, dBridge, dStack, dTurret, dMast, dLight);
 
   fleet.add(carrier, destroyer);
+  fleet.updateMatrixWorld(true);
+  const muzzle = new THREE.Vector3();
+  dTurret.getWorldPosition(muzzle);
+  muzzle.y += 2;
   return {
     fleet,
-    destroyerMuzzleWorldPos: new THREE.Vector3(16, 4.5, 47),
+    destroyerMuzzleWorldPos: muzzle,
   };
 }
 
 export function buildScavengeCrateModel(textures: PixelTextureLibrary): THREE.Group {
   const group = new THREE.Group();
-  const crateMat = new THREE.MeshStandardMaterial({
+  const crateMat = toonMat({
     map: textures.woodCrate,
     roughness: 0.78,
     metalness: 0.1,
   });
-  const glowMat = new THREE.MeshStandardMaterial({
+  const glowMat = toonMat({
     color: 0xfacc15,
     emissive: 0xeab308,
     emissiveIntensity: 1.8,
@@ -760,8 +687,8 @@ export function buildScavengeCrateModel(textures: PixelTextureLibrary): THREE.Gr
 
 export function buildCoastalTreeGroup(isPalm: boolean): THREE.Group {
   const group = new THREE.Group();
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4f35, roughness: 0.92 });
-  const leafMat = new THREE.MeshStandardMaterial({
+  const trunkMat = toonMat({ color: 0x6b4f35, roughness: 0.92 });
+  const leafMat = toonMat({
     color: isPalm ? 0x3f7a44 : 0x2f5a38,
     roughness: 0.82,
   });

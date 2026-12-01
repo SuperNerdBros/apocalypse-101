@@ -7,7 +7,7 @@
 > *"You came here to learn how to march. The syllabus has changed."*
 > Drill Sgt. Miller
 
-A 3D pixel-art coastal survival game that plays in your browser. Fortify the base by day, hold it by night, and switch from the commander's map straight into the boots of any recruit, tank, boat or gunship.
+A realistic 3D coastal survival game that plays in your browser, set across a large open theatre of farmland, forests, abandoned neighbourhoods and surf. Fortify the base by day, hold it by night, and switch from the commander's map straight into the boots of any recruit, tank, boat or gunship.
 
 ---
 
@@ -58,6 +58,7 @@ A keyboard and mouse are strongly recommended.
 | Double-click a unit | Jump straight into direct control |
 | `F` `G` `B` | Air Strike, Naval Salvo, Napalm Run |
 | `H` | Show or hide the control dock |
+| Minimap click | Jump the command camera to that spot |
 | `Esc` | Clear your selection, or pause |
 
 ### Direct Control (boots on the ground)
@@ -68,6 +69,7 @@ A keyboard and mouse are strongly recommended.
 | Mouse | Aim |
 | Hold left click | Fire (manual fire hits **25% harder**) |
 | `Space` or right click | Use your special ability |
+| `Shift` | Sprint burst (dodges melee hits while active) |
 | `1` to `7` | Hop to another unit |
 | `V` or `Tab` | Return to Command View |
 
@@ -77,9 +79,9 @@ Units you are not controlling still shoot anything in range.
 
 ## 3. The Day and Night Cycle
 
-### ☀ Day (48 seconds)
+### ☀ Day (60 seconds)
 
-Build, upgrade, repair and scavenge. Five **supply crates** drop each day, each worth **+50 Supplies, +22 Munitions and +12 War Bonds**.
+Build, upgrade, repair and scavenge. Seven **supply crates** drop each day across the map (follow the red signal smoke), each worth **+50 Supplies, +22 Munitions and +12 War Bonds**.
 
 Ready early? Start the night yourself for up to **45 bonus Supplies**. The sooner you call it, the more you get.
 
@@ -116,6 +118,10 @@ Survivors get paid: fresh Supplies and Munitions (more each day), **+110 HQ repa
 ★ Vehicles arrive on **Day 3**.
 
 A downed unit respawns after 14 seconds, twice as fast with a Med Tent on the field.
+
+**Promotions.** Recruits earn rank from kills (Private, Corporal, Sergeant, Veteran). Each rank adds 14% damage and 8% max health.
+
+**Kill streaks.** Chain kills within 2.6 seconds of each other. Every 5th kill in a streak pays a Supplies bonus.
 
 ---
 

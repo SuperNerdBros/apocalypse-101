@@ -98,13 +98,14 @@ export function BuildAndSupportDock(
             React.createElement(
               'span',
               { className: 'font-display font-bold text-sm text-white leading-tight' },
-              `${activeUnit.callsign} · ${activeUnit.weaponLabel}`
+              `${activeUnit.callsign} · ${activeUnit.weaponLabel} · ${rankLabel(activeUnit.rank)}`
             ),
             React.createElement(
               'span',
               { className: 'text-[11px] text-[#94a3b8]' },
-              'WASD Move · Hold Left-Click Fire · Space / Right-Click Special · 1-7 Swap'
-            )
+              `WASD Move · Hold LMB Fire · Space Special · Shift ${activeUnit.dashCooldown > 0 ? `Sprint (${activeUnit.dashCooldown.toFixed(1)}s)` : 'Sprint'} · 1-7 Swap`
+            ),
+            React.createElement(XpBar, { xp: activeUnit.xp, next: activeUnit.xpNext, rank: activeUnit.rank })
           )
         ),
         React.createElement(
@@ -339,7 +340,10 @@ export function BuildAndSupportDock(
                       React.createElement('span', { className: 'font-semibold truncate' }, u.callsign),
                       React.createElement(
                         'span',
-                        { className: 'font-mono text-[10px] text-[#94a3b8]' },
+                        { className: 'font-mono text-[10px] text-[#94a3b8] flex items-center gap-1' },
+                        u.rank > 1
+                          ? React.createElement('span', { className: 'text-[#e8c66a]', title: rankLabel(u.rank) }, '★'.repeat(u.rank - 1))
+                          : null,
                         u.hotkey
                       )
                     ),
@@ -428,5 +432,20 @@ export function BuildAndSupportDock(
               )
         )
       : null
+  );
+}
+
+const RANK_NAMES = ['Recruit', 'Private', 'Corporal', 'Sergeant', 'Veteran'];
+function rankLabel(rank: number): string {
+  return RANK_NAMES[Math.min(rank, RANK_NAMES.length) - 1] ?? 'Recruit';
+}
+
+function XpBar(props: { xp: number; next: number; rank: number }): React.ReactElement {
+  const max = props.rank >= RANK_NAMES.length;
+  const pct = max ? 100 : Math.min(100, (props.xp / Math.max(1, props.next)) * 100);
+  return React.createElement(
+    'div',
+    { className: 'mt-1 h-[3px] w-48 bg-white/10 rounded-full overflow-hidden', title: max ? 'Max rank' : `${props.xp}/${props.next} XP` },
+    React.createElement('div', { className: 'h-full bg-[#e8c66a] transition-all duration-300', style: { width: `${pct}%` } })
   );
 }

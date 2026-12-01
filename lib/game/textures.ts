@@ -305,6 +305,16 @@ export function createPixelTextureLibrary(maxAnisotropy: number): PixelTextureLi
   contactShadow.magFilter = THREE.LinearFilter;
   contactShadow.minFilter = THREE.LinearFilter;
 
+  // Toon pass: these pixel textures are replaced by flat cel colours on models
+  paradeConcrete.userData.flatColor = 0x8f8c85;
+  oliveArmor.userData.flatColor = 0x545b3e;
+  sandbagWeave.userData.flatColor = 0xa89470;
+  woodCrate.userData.flatColor = 0x7d5d3c;
+  medCanvas.userData.flatColor = 0xc9c2ae;
+  [hazardStripe].forEach((t) => {
+    t.magFilter = THREE.LinearFilter;
+  });
+
   const all = [
     paradeConcrete,
     coastalGrass,

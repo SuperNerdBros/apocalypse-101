@@ -140,6 +140,24 @@ export interface UnitHudSummary {
   abilityCooldown: number;
   abilityMaxCooldown: number;
   weaponLabel: string;
+  rank: number;
+  xp: number;
+  xpNext: number;
+  dashCooldown: number;
+}
+
+export interface BannerEvent {
+  id: number;
+  kicker: string;
+  title: string;
+  subtitle: string;
+  tone: 'night' | 'dawn' | 'boss' | 'unlock' | 'victory';
+}
+
+export interface BossHud {
+  name: string;
+  hp: number;
+  maxHp: number;
 }
 
 export interface SelectedStructureSummary {
@@ -191,6 +209,11 @@ export interface GameHudSnapshot {
   radioAlert: RadioAlert | null;
   muted: boolean;
   controlsDocked: boolean;
+  banner: BannerEvent | null;
+  boss: BossHud | null;
+  combo: number;
+  comboTimer: number;
+  bestCombo: number;
 }
 
 export const THEATERS: Record<TheaterId, TheaterConfig> = {
@@ -203,13 +226,13 @@ export const THEATERS: Record<TheaterId, TheaterConfig> = {
     startingSupplies: 240,
     startingMunitions: 80,
     difficultyScale: 1.0,
-    groundTint: 0x5c6848,
-    sandTint: 0xc9b385,
-    waterTint: 0x1d5b79,
-    skyDay: 0x89b8d4,
-    skyNight: 0x0b1526,
-    fogDay: 0x98bfd6,
-    fogNight: 0x0a1322,
+    groundTint: 0x5e7a3a,
+    sandTint: 0xcdb68a,
+    waterTint: 0x1f5f7a,
+    skyDay: 0x4a7fb8,
+    skyNight: 0x05070f,
+    fogDay: 0xb3c5d3,
+    fogNight: 0x0b1020,
     bondReward: 120,
   },
   [TheaterId.LA_COAST]: {
@@ -221,13 +244,13 @@ export const THEATERS: Record<TheaterId, TheaterConfig> = {
     startingSupplies: 280,
     startingMunitions: 100,
     difficultyScale: 1.28,
-    groundTint: 0x62655c,
-    sandTint: 0xd4be92,
-    waterTint: 0x184f73,
-    skyDay: 0x97bdd6,
-    skyNight: 0x0c1424,
-    fogDay: 0xa7c5d8,
-    fogNight: 0x0b1220,
+    groundTint: 0x7a7d45,
+    sandTint: 0xd4bd90,
+    waterTint: 0x1d5a80,
+    skyDay: 0x5487bd,
+    skyNight: 0x070712,
+    fogDay: 0xd6cbb8,
+    fogNight: 0x141022,
     bondReward: 180,
   },
   [TheaterId.FLORIDA_BEACH]: {
@@ -239,13 +262,13 @@ export const THEATERS: Record<TheaterId, TheaterConfig> = {
     startingSupplies: 320,
     startingMunitions: 120,
     difficultyScale: 1.55,
-    groundTint: 0x56704b,
-    sandTint: 0xded0a8,
-    waterTint: 0x177285,
-    skyDay: 0x7ec2dc,
-    skyNight: 0x091624,
-    fogDay: 0x8dc9df,
-    fogNight: 0x081420,
+    groundTint: 0x4f7a3a,
+    sandTint: 0xe3d3ac,
+    waterTint: 0x1a7a8a,
+    skyDay: 0x3f84c4,
+    skyNight: 0x040a14,
+    fogDay: 0xbfd6e0,
+    fogNight: 0x0a1622,
     bondReward: 260,
   },
 };
