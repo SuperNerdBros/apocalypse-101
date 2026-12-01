@@ -1,0 +1,6 @@
+{
+  "name": "The Last Recruits: Apocalypse 101",
+  "description": "3D pixel-art diorama co-op tower defense, RTS, and direct-control coastal survival game with combined-arms carrier operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
