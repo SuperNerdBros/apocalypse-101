@@ -1,66 +1,34 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { TacticalAudioEngine } from './audio';
+import { TacticalCameraController } from './cameraController';
 import {
   AnimatedRigHandles,
   buildCoastalTreeGroup,
   buildCommandHqModel,
+  buildExplosiveBarrelModel,
   buildOffshoreFleetGroup,
   buildScavengeCrateModel,
   buildStrikeJetModel,
   buildStructureModel,
+  buildTheaterLandmarks,
   buildUnitModel,
   buildZombieModel,
 } from './models';
+import { computeMissionGrade } from './storage';
 import { createPixelTextureLibrary, PixelTextureLibrary } from './textures';
-import { PostFxPipeline } from './fx/postfx';
-import { CloudLayer, SkyDome } from './fx/sky';
-import { createToonOcean } from './fx/water';
-import { ParticleFX } from './fx/particles';
-import { FlashLightPool, PopupTextPool } from './fx/feedback';
 import {
-  createFoliage,
-  createForests,
-  createGlowTexture,
-  createProps,
-  createPadTexture,
-  createRoadTexture,
-  createTerrain,
-  SHORE_Z,
-  terrainHeight,
-  windUniforms,
-} from './fx/world';
-import { getGrime, toonMat } from './toon';
-import {
-  CAM_MAX_X,
-  CAM_MAX_Z,
-  CAM_MIN_X,
-  CAM_MIN_Z,
-  CELL_SIZE,
-  COAST_ROAD_Z,
-  GRID_SIZE,
-  LAND_MAX_X,
-  LAND_MAX_Z,
-  LAND_MIN_X,
-  LAND_MIN_Z,
-  PAD_HALF,
-  ROAD_HALF_WIDTH,
-  SEA_MAX_Z,
-  SEA_MIN_Z,
-  SIDE_ROAD_HALF_WIDTH,
-  SPAWN_NORTH_Z,
-  SPAWN_SIDE_X,
-} from './worldConfig';
-import {
-  BannerEvent,
-  BossHud,
   CameraControlMode,
   DayPhase,
   FIRE_SUPPORT_CATALOG,
   FireSupportType,
+  FloatingPopupHud,
   GameHudSnapshot,
   GameScreen,
   getCurriculumForDay,
   MetaUpgradesState,
+  MissionGradeBreakdown,
+  PortraitId,
   RadioAlert,
   STRUCTURE_CATALOG,
   StructureType,
@@ -69,6 +37,7 @@ import {
   TheaterId,
   UnitHudSummary,
   UnitRole,
+  WeatherType,
   ZombieType,
 } from './types';
 
@@ -76,15 +45,18 @@ import {
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
-const _q1 = new THREE.Quaternion();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _scaleVec = new THREE.Vector3(1, 1, 1);
 const _colorA = new THREE.Color();
 const _colorB = new THREE.Color();
-const _duskColor = new THREE.Color(1.0, 0.55, 0.3);
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
-const DAY_DURATION = 60;
-const RANK_XP = [0, 6, 16, 34, 60]; // kills needed for rank 2..5
-const COMBO_WINDOW = 2.6;
+const GRID_SIZE = 7;
+const CELL_SIZE = 4.0;
+const DAY_DURATION = 48;
+const RAIN_COUNT = 220;
+const CLOUD_COUNT = 10;
 
 interface StructureEntity {
   id: string;
@@ -97,6 +69,8 @@ interface StructureEntity {
   fireCooldown: number;
   kills: number;
   hitFlash: number;
+  spawnAnim: number;
+  recoil: number;
   group: THREE.Group;
   handles: AnimatedRigHandles;
 }
@@ -105,6 +79,7 @@ interface UnitEntity {
   id: string;
   callsign: string;
   role: UnitRole;
+  portrait: PortraitId;
   hotkey: string;
   weaponLabel: string;
   abilityName: string;
@@ -126,17 +101,11 @@ interface UnitEntity {
   homePos: THREE.Vector3;
   waypoint: THREE.Vector3 | null;
   stridePhase: number;
+  recoil: number;
   hitFlash: number;
   group: THREE.Group;
   handles: AnimatedRigHandles;
   selectionRing: THREE.Mesh;
-  baseDamage: number;
-  xp: number;
-  rank: number;
-  dashTimer: number;
-  dashCooldown: number;
-  dashDir: THREE.Vector3;
-  recoil: number;
 }
 
 interface ZombieEntity {
@@ -155,14 +124,18 @@ interface ZombieEntity {
   hitFlash: number;
   slowTimer: number;
   litTimer: number;
+  spawnAnim: number;
   group: THREE.Group;
   handles: AnimatedRigHandles;
   hpBarFill: THREE.Mesh;
-  hpBarGroup: THREE.Group;
-  baseScale: number;
-  squash: number;
-  knockback: THREE.Vector3;
-  emergeTimer: number;
+}
+
+interface ExplosiveBarrelEntity {
+  id: string;
+  pos: THREE.Vector3;
+  hp: number;
+  spawnAnim: number;
+  group: THREE.Group;
 }
 
 interface ProjectileEntity {
@@ -174,8 +147,7 @@ interface ProjectileEntity {
   gravity: number;
   life: number;
   mesh: THREE.Mesh;
-  ownerUnit?: UnitEntity;
-  trailHex?: number;
+  owner?: StructureEntity;
 }
 
 interface ParticleEntity {
@@ -187,11 +159,19 @@ interface ParticleEntity {
   mesh: THREE.Mesh;
 }
 
+interface ShockwaveRingEntity {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
+
 interface ScavengeCrateEntity {
   id: string;
   pos: THREE.Vector3;
   group: THREE.Group;
   bobPhase: number;
+  spawnAnim: number;
 }
 
 interface ActiveFireSupport {
@@ -201,8 +181,35 @@ interface ActiveFireSupport {
   impacted: boolean;
   ringMesh: THREE.Mesh;
   jetGroup?: THREE.Group;
+  jetDir?: THREE.Vector3;
   napalmDuration?: number;
   napalmTick?: number;
+}
+
+interface FloatingPopupWorld {
+  id: number;
+  pos: THREE.Vector3;
+  text: string;
+  tone: FloatingPopupHud['tone'];
+  life: number;
+  maxLife: number;
+}
+
+interface RainDrop {
+  x: number;
+  y: number;
+  z: number;
+  speed: number;
+}
+
+interface CloudData {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  speed: number;
 }
 
 export interface EngineCallbacks {
@@ -212,8 +219,11 @@ export interface EngineCallbacks {
     theaterId: TheaterId;
     dayReached: number;
     kills: number;
+    peakCombo: number;
     warBondsEarned: number;
+    grade: MissionGradeBreakdown;
   }) => void;
+  onAudioPrefChanged?: (musicMuted: boolean, sfxMuted: boolean) => void;
 }
 
 export class ApocalypseEngine {
@@ -232,12 +242,27 @@ export class ApocalypseEngine {
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
+  private muzzleLight!: THREE.PointLight;
+  private muzzleLightTimer = 0;
+
+  private skyDome!: THREE.Mesh;
+  private skyMat!: THREE.ShaderMaterial;
   private oceanMesh!: THREE.Mesh;
+  private oceanBaseY: Float32Array | null = null;
+  private surfFoamMesh!: THREE.Mesh;
+  private rainMesh!: THREE.InstancedMesh;
+  private rainDrops: RainDrop[] = [];
+  private cloudMesh!: THREE.InstancedMesh;
+  private clouds: CloudData[] = [];
+  private lightningFlash = 0;
+  private lightningTimer = 6;
+
   private terrainGroup = new THREE.Group();
   private entityGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
   private gridOverlayGroup = new THREE.Group();
   private fleetGroup: THREE.Group | null = null;
+  private carrierLaunchPos = new THREE.Vector3(-22, 6.2, 56);
   private destroyerMuzzlePos = new THREE.Vector3(16, 4.5, 47);
 
   // Command HQ
@@ -251,12 +276,24 @@ export class ApocalypseEngine {
   private theater: TheaterConfig = THEATERS[TheaterId.BOOT_CAMP];
   private day = 1;
   private phase: DayPhase = DayPhase.DAY;
+  private weather: WeatherType = WeatherType.CLEAR;
   private phaseTimer = DAY_DURATION;
-  private nightMix = 0; // 0 = bright day, 1 = deep moonlit night
-  private supplies = 240;
-  private munitions = 80;
+  private nightMix = 0;
+  private duskMix = 0;
+  private slowMoActive = false;
+  private timeScale = 1.0;
+
+  private supplies = 260;
+  private munitions = 90;
   private warBondsEarned = 0;
   private kills = 0;
+  private comboCount = 0;
+  private comboTimer = 0;
+  private peakCombo = 0;
+  private cratesSpawned = 0;
+  private cratesCollected = 0;
+  private barrelKills = 0;
+  private lastGrade: MissionGradeBreakdown | null = null;
 
   // Wave Spawner
   private waveQueue: ZombieType[] = [];
@@ -267,10 +304,13 @@ export class ApocalypseEngine {
   private structures: StructureEntity[] = [];
   private units: UnitEntity[] = [];
   private zombies: ZombieEntity[] = [];
+  private barrels: ExplosiveBarrelEntity[] = [];
   private projectiles: ProjectileEntity[] = [];
   private particles: ParticleEntity[] = [];
+  private shockwaves: ShockwaveRingEntity[] = [];
   private crates: ScavengeCrateEntity[] = [];
   private activeSupports: ActiveFireSupport[] = [];
+  private floatingPopups: FloatingPopupWorld[] = [];
 
   // Selection, Modes & Input
   private cameraMode: CameraControlMode = CameraControlMode.TACTICAL;
@@ -289,11 +329,7 @@ export class ApocalypseEngine {
   private nextId = 1;
 
   // Camera & Feel
-  private camFocus = new THREE.Vector3(0, 0, 2);
-  private camYaw = 0.0;
-  private camDistance = 34;
-  private camPitch = 0.72;
-  private shakeIntensity = 0;
+  private camCtrl = new TacticalCameraController();
   private hitstopTimer = 0;
   private titleOrbitAngle = 0.2;
 
@@ -304,14 +340,27 @@ export class ApocalypseEngine {
   private waypointMesh!: THREE.Mesh;
   private waypointPulse = 0;
 
-  // Input State
+  // Input State (Click vs Drag state machine + Pointer Capture)
   private keys = new Set<string>();
   private mouseNdc = new THREE.Vector2();
   private mouseWorld = new THREE.Vector3();
+  private hasPointerPos = false;
   private mouseDownLeft = false;
+  private mouseDownMiddle = false;
   private mouseDownRight = false;
+  private leftDownX = 0;
+  private leftDownY = 0;
+  private leftDragDist = 0;
+  private leftDragging = false;
+  private leftAltOrbit = false;
+  private rightDownX = 0;
+  private rightDownY = 0;
+  private rightDragDist = 0;
+  private rightDragging = false;
   private lastPointerX = 0;
-  private hoverCell: { gx: number; gz: number } | null = null;
+  private lastPointerY = 0;
+  private activeDragPointerId: number | null = null;
+  private currentCursor = '';
   private raycaster = new THREE.Raycaster();
   private lastRaycastMs = 0;
 
@@ -321,41 +370,21 @@ export class ApocalypseEngine {
   private hudEmitTimer = 0;
   private disposed = false;
 
-  // Shared Geometries & Materials for pooled projectiles/particles
-  private bulletGeo = new THREE.BoxGeometry(0.16, 0.16, 0.75);
-  private shellGeo = new THREE.SphereGeometry(0.28, 6, 6);
-  private particleGeo = new THREE.BoxGeometry(0.26, 0.26, 0.26);
-  private playerBulletMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 2.6, 1.1) });
-  private heavyShellMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.0, 1.3, 0.35) });
-  private acidGlobMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.1, 2.6, 0.3) });
-
-  // Polish layer: post FX, sky, water, particles, feedback
-  private postfx: PostFxPipeline | null = null;
-  private sky!: SkyDome;
-  private clouds!: CloudLayer;
-  private oceanMat: THREE.ShaderMaterial | null = null;
-  private fx!: ParticleFX;
-  private flashes!: FlashLightPool;
-  private popups!: PopupTextPool;
-  private hqLight!: THREE.PointLight;
-  private lampGlows: THREE.Mesh[] = [];
-  private lampBulbs: THREE.MeshStandardMaterial[] = [];
-  private sunDir = new THREE.Vector3(0.55, 0.62, 0.35).normalize();
-  private damagePulse = 0;
-  private screenFlash = 0;
-  private ambientTimer = 0;
-  private camDistanceTarget = 34;
-  private elapsed = 0;
-
-  // Game-feel systems
-  private combo = 0;
-  private comboTimer = 0;
-  private bestCombo = 0;
-  private banner: BannerEvent | null = null;
-  private bannerTimer = 0;
-  private bossRef: ZombieEntity | null = null;
-  private projectileOwnerUnit: UnitEntity | null = null;
-  private corpses: { group: THREE.Group; life: number; sink: number }[] = [];
+  // Shared Geometries & Materials
+  private bulletGeo = new THREE.BoxGeometry(0.18, 0.18, 0.82);
+  private shellGeo = new THREE.SphereGeometry(0.3, 8, 8);
+  private particleGeo = new THREE.BoxGeometry(0.28, 0.28, 0.28);
+  private shockwaveGeo = new THREE.RingGeometry(0.75, 1.0, 28);
+  private scorchGeo = new THREE.CircleGeometry(2.6, 16);
+  private playerBulletMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  private heavyShellMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+  private acidGlobMat = new THREE.MeshBasicMaterial({ color: 0xa3e635 });
+  private scorchMat = new THREE.MeshBasicMaterial({
+    color: 0x18181b,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
 
   constructor(
     container: HTMLElement,
@@ -365,8 +394,10 @@ export class ApocalypseEngine {
     this.container = container;
     this.meta = { ...meta };
     this.callbacks = callbacks;
+    this.audio.setInitialPrefs(meta.musicMuted, meta.sfxMuted);
 
     this.initRendererAndScene();
+    this.initWeatherAndClouds();
     this.buildTheaterEnvironment(this.theaterId);
     this.initTacticalHelpers();
     this.spawnInitialSquad();
@@ -402,22 +433,84 @@ export class ApocalypseEngine {
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.06;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5)
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
+    this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.style.userSelect = 'none';
     this.container.innerHTML = '';
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(this.theater.fogDay);
-    this.scene.fog = new THREE.FogExp2(this.theater.fogDay, 0.0022);
+    this.scene.background = new THREE.Color(this.theater.skyDay);
+    this.scene.fog = new THREE.FogExp2(this.theater.fogDay, 0.0064);
 
+    // Procedural Atmospheric Sky Dome (Rayleigh gradient + sun/moon disc + night stars)
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTopColor: { value: new THREE.Color(0x3a6a9c) },
+        uHorizonColor: { value: new THREE.Color(this.theater.fogDay) },
+        uSunDir: { value: new THREE.Vector3(0.45, 0.55, 0.32).normalize() },
+        uSunColor: { value: new THREE.Color(0xfff1d6) },
+        uNightMix: { value: 0.0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uNightMix;
+        varying vec3 vWorldDir;
+        float hash31(vec3 p) {
+          p = fract(p * 0.1031);
+          p += dot(p, p.yzx + 33.33);
+          return fract((p.x + p.y) * p.z);
+        }
+        void main() {
+          vec3 dir = normalize(vWorldDir);
+          float h = clamp(dir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.52));
+          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+          float halo = pow(sunDot, 12.0) * 0.35 + pow(sunDot, 180.0) * 0.9;
+          col += uSunColor * halo;
+          // Crisp starfield emerging during night waves
+          if (uNightMix > 0.18 && dir.y > 0.08) {
+            vec3 cell = floor(dir * 190.0);
+            float s = hash31(cell);
+            if (s > 0.9965) {
+              float tw = (s - 0.9965) / 0.0035;
+              col += vec3(0.85, 0.92, 1.0) * tw * uNightMix * smoothstep(0.08, 0.3, dir.y);
+            }
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(220, 24, 16), this.skyMat);
+    this.skyDome.frustumCulled = false;
+    this.scene.add(this.skyDome);
 
-    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.5, 1800);
+    // Studio environment reflections for crisp metallic & water PBR speculars
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.5, 310);
     this.camera.position.set(0, 24, 28);
     this.camera.lookAt(0, 0, 0);
 
@@ -425,68 +518,103 @@ export class ApocalypseEngine {
       this.renderer.capabilities.getMaxAnisotropy()
     );
 
-    // Bright, saturated storybook lighting: sky/ground bounce + warm key sun + cool rim
-    this.hemiLight = new THREE.HemisphereLight(0xbcd6f0, 0x5d5a45, 0.9);
+    // Realistic coastal 3-point outdoor PBR lighting rig
+    this.hemiLight = new THREE.HemisphereLight(0xa4c8e8, 0x4b523e, 0.85);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff0d8, 3.4);
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(120);
+    this.sunLight = new THREE.DirectionalLight(0xffecd2, 1.95);
+    this.sunLight.position.set(28, 42, 22);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    const shadowRes = Math.min(4096, this.renderer.capabilities.maxTextureSize);
-    this.sunLight.shadow.mapSize.width = shadowRes;
-    this.sunLight.shadow.mapSize.height = shadowRes;
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 260;
-    const d = 60;
+    this.sunLight.shadow.mapSize.width = 2048;
+    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.camera.near = 5;
+    this.sunLight.shadow.camera.far = 125;
+    const d = 36;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.04;
-    this.sunLight.shadow.radius = 3;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
-    this.scene.add(this.sunLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x9fc4e8, 0.35);
-    this.rimLight.position.set(-25, 18, -28);
+    this.rimLight = new THREE.DirectionalLight(0x88b4d8, 0.45);
+    this.rimLight.position.set(-28, 18, -28);
     this.scene.add(this.rimLight);
 
-    // Warm HQ floodlight that pools around the base at night
-    this.hqLight = new THREE.PointLight(0xffd6a0, 0, 45, 1.3);
-    this.hqLight.position.set(0, 6, 3);
-    this.scene.add(this.hqLight);
-
-    this.sky = new SkyDome();
-    this.scene.add(this.sky.mesh);
-    this.clouds = new CloudLayer();
-    this.scene.add(this.clouds.group);
-
-    this.fx = new ParticleFX();
-    this.flashes = new FlashLightPool(6);
-    this.popups = new PopupTextPool(56);
+    // Dynamic pooled point-light flash for gunfire & explosions
+    this.muzzleLight = new THREE.PointLight(0xffb84d, 0, 18, 1.8);
+    this.muzzleLight.position.set(0, 3, 0);
+    this.scene.add(this.muzzleLight);
 
     this.scene.add(
       this.terrainGroup,
       this.gridOverlayGroup,
       this.entityGroup,
-      this.fxGroup,
-      this.fx.group,
-      this.flashes.group,
-      this.popups.group
+      this.fxGroup
     );
 
     if (!this.isSoftwareGl) {
-      this.postfx = new PostFxPipeline(this.renderer, this.scene, this.camera, width, height);
+      this.renderer.compile(this.scene, this.camera);
     }
-    this.fx.setViewport(height * this.renderer.getPixelRatio(), this.camera.fov);
+  }
+
+  private initWeatherAndClouds(): void {
+    // Organic soft sculpted cumulus cloud puffs (InstancedMesh, zero blocky boxes)
+    const cloudGeo = new THREE.IcosahedronGeometry(1, 2);
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: 0xeaf0f6,
+      roughness: 0.96,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.64,
+    });
+    const puffCount = CLOUD_COUNT * 3;
+    this.cloudMesh = new THREE.InstancedMesh(cloudGeo, cloudMat, puffCount);
+    this.cloudMesh.frustumCulled = false;
+    this.clouds = [];
+    for (let i = 0; i < CLOUD_COUNT; i++) {
+      const cx = -85 + i * 19 + (Math.random() - 0.5) * 8;
+      const cy = 28 + (i % 3) * 4.2;
+      const cz = -52 + (i % 5) * 24;
+      const spd = 0.7 + (i % 4) * 0.25;
+      const baseSx = 5.5 + (i % 3) * 2.2;
+      // 3 overlapping organic puffs per cloud cluster
+      this.clouds.push(
+        { x: cx, y: cy, z: cz, sx: baseSx, sy: 1.55, sz: baseSx * 0.65, speed: spd },
+        { x: cx - baseSx * 0.58, y: cy - 0.35, z: cz + 0.6, sx: baseSx * 0.7, sy: 1.2, sz: baseSx * 0.52, speed: spd },
+        { x: cx + baseSx * 0.62, y: cy - 0.28, z: cz - 0.5, sx: baseSx * 0.72, sy: 1.25, sz: baseSx * 0.55, speed: spd }
+      );
+    }
+    this.scene.add(this.cloudMesh);
+
+    // Coastal Night Squall Rain Streaks (InstancedMesh)
+    const rainGeo = new THREE.BoxGeometry(0.035, 1.65, 0.035);
+    const rainMat = new THREE.MeshBasicMaterial({
+      color: 0xcbe4f8,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
+    this.rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_COUNT);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = false;
+    this.rainDrops = [];
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      this.rainDrops.push({
+        x: (Math.random() - 0.5) * 76,
+        y: Math.random() * 26,
+        z: (Math.random() - 0.5) * 74,
+        speed: 24 + Math.random() * 10,
+      });
+    }
+    this.scene.add(this.rainMesh);
   }
 
   private buildTheaterEnvironment(theaterId: TheaterId): void {
     this.theaterId = theaterId;
     this.theater = THEATERS[theaterId];
 
-    // Clear previous terrain
     while (this.terrainGroup.children.length > 0) {
       this.terrainGroup.remove(this.terrainGroup.children[0]);
     }
@@ -494,111 +622,192 @@ export class ApocalypseEngine {
       this.gridOverlayGroup.remove(this.gridOverlayGroup.children[0]);
     }
 
-    // 1. Large terrain: combat plain, hills, distant mountains, beach
-    const grime = getGrime();
-    this.terrainGroup.add(createTerrain(this.theater.groundTint, this.theater.sandTint, grime.normal));
-    this.terrainGroup.add(createFoliage(this.theater.groundTint));
-    const isPalm = theaterId === TheaterId.FLORIDA_BEACH || theaterId === TheaterId.LA_COAST;
-    this.terrainGroup.add(createForests(isPalm));
-    this.terrainGroup.add(createProps((p) => toonMat(p)));
+    // 1. Sculpted Coastal Topography (flat tactical base + natural perimeter headlands & hills)
+    const landGeo = new THREE.PlaneGeometry(240, 145, 48, 30);
+    landGeo.rotateX(-Math.PI / 2);
+    const lPos = landGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < lPos.count; i++) {
+      const wx = lPos.getX(i);
+      const wz = lPos.getZ(i) - 54;
+      // Keep tactical compound, approach lanes, and beach apron completely flat
+      const onNorthRoad = Math.abs(wx) < 11 && wz < 0;
+      const onSideRoad = Math.abs(wz) < 8;
+      const distFromBase = Math.max(Math.abs(wx) - 24, Math.abs(wz + 4) - 24);
+      let elev = 0;
+      if (distFromBase > 0 && wz < 12 && !onNorthRoad && !onSideRoad) {
+        const ramp = Math.min(1, distFromBase / 28);
+        const ridge =
+          Math.sin(wx * 0.065) * Math.cos(wz * 0.055) * 4.8 +
+          Math.sin(wx * 0.14 + wz * 0.1) * 1.9 +
+          3.4;
+        elev = Math.max(0, ridge * ramp * ramp);
+      }
+      lPos.setY(i, elev);
+    }
+    landGeo.computeVertexNormals();
+    const landMat = new THREE.MeshStandardMaterial({
+      map: this.textures.coastalGrass,
+      normalMap: this.textures.grassNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      color: this.theater.groundTint,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    const landMesh = new THREE.Mesh(landGeo, landMat);
+    landMesh.position.set(0, 0, -54);
+    landMesh.receiveShadow = true;
+    this.terrainGroup.add(landMesh);
 
-    // 2. Ocean
-    const ocean = createToonOcean(SHORE_Z);
-    this.oceanMesh = ocean.mesh;
-    this.oceanMat = ocean.material;
-    this.oceanMesh.position.set(0, -0.15, SHORE_Z + 340);
-    const waterCol = new THREE.Color(this.theater.waterTint);
-    ocean.material.uniforms.uDeep.value.copy(waterCol).offsetHSL(0.0, -0.1, -0.2);
-    ocean.material.uniforms.uShallow.value.copy(waterCol).offsetHSL(-0.03, -0.05, 0.08);
+    // 2. Gently Sloped Coastal Beach Sand Strip with Normal-Mapped Ripples
+    const beachGeo = new THREE.PlaneGeometry(240, 20, 32, 8);
+    beachGeo.rotateX(-Math.PI / 2);
+    const bPos = beachGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bPos.count; i++) {
+      const bz = bPos.getZ(i);
+      const slope = bz > 2 ? -(bz - 2) * 0.055 : 0;
+      bPos.setY(i, 0.02 + slope);
+    }
+    beachGeo.computeVertexNormals();
+    const sandMat = new THREE.MeshStandardMaterial({
+      map: this.textures.beachSand,
+      normalMap: this.textures.sandNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      color: this.theater.sandTint,
+      roughness: 0.9,
+      metalness: 0.02,
+    });
+    const beachMesh = new THREE.Mesh(beachGeo, sandMat);
+    beachMesh.position.set(0, 0, 22);
+    beachMesh.receiveShadow = true;
+    this.terrainGroup.add(beachMesh);
+
+    // 3. Realistic PBR Coastal Ocean with Multi-Frequency Wave Normals & Clearcoat Speculars
+    const oceanGeo = new THREE.PlaneGeometry(260, 125, 40, 18);
+    oceanGeo.rotateX(-Math.PI / 2);
+    const posAttr = oceanGeo.attributes.position as THREE.BufferAttribute;
+    this.oceanBaseY = new Float32Array(posAttr.count);
+    for (let i = 0; i < posAttr.count; i++) {
+      this.oceanBaseY[i] = posAttr.getY(i);
+    }
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      map: this.textures.oceanPixel,
+      normalMap: this.textures.waterNormal,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      color: this.theater.waterTint,
+      roughness: 0.16,
+      metalness: 0.28,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 1.25,
+    });
+    this.oceanMesh = new THREE.Mesh(oceanGeo, waterMat);
+    this.oceanMesh.position.set(0, -0.14, 88);
+    this.oceanMesh.receiveShadow = true;
     this.terrainGroup.add(this.oceanMesh);
 
-    // 3. Sky palette per theatre
-    this.sky.setPalette(this.theater.skyDay, this.theater.fogDay, this.theater.skyNight, this.theater.fogNight);
+    // Subtle Organic Shoreline Surf Wash
+    const foamMat = new THREE.MeshBasicMaterial({
+      color: 0xd9eef5,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    this.surfFoamMesh = new THREE.Mesh(new THREE.PlaneGeometry(240, 1.6), foamMat);
+    this.surfFoamMesh.rotation.x = -Math.PI / 2;
+    this.surfFoamMesh.position.set(0, -0.02, 27.6);
+    this.terrainGroup.add(this.surfFoamMesh);
 
-    // 4. Concrete parade deck aligned to the 4m build grid, with a kerb
+    // 4. Shared Base Weathered Concrete Pad (7x7 grid = 28x28)
     const padSize = GRID_SIZE * CELL_SIZE;
-    const padTex = createPadTexture(this.renderer.capabilities.getMaxAnisotropy());
-    const padW = padSize + 1.2;
-    padTex.repeat.set(padW / CELL_SIZE, padW / CELL_SIZE);
-    padTex.offset.set(-(0.6 + CELL_SIZE / 2) / CELL_SIZE, -(0.6 + CELL_SIZE / 2) / CELL_SIZE);
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(padW + 1.2, 0.5, padW + 1.2), toonMat({ color: 0x86837c }));
-    curb.position.set(0, -0.2, 0);
-    curb.receiveShadow = true;
-    this.terrainGroup.add(curb);
-    const padMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(padW, padW),
-      new THREE.MeshStandardMaterial({ map: padTex, roughness: 0.9, normalMap: grime.normal, normalScale: new THREE.Vector2(0.4, 0.4) })
-    );
+    const padMat = new THREE.MeshStandardMaterial({
+      map: this.textures.paradeConcrete,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    const padMesh = new THREE.Mesh(new THREE.PlaneGeometry(padSize + 1.4, padSize + 1.4), padMat);
     padMesh.rotation.x = -Math.PI / 2;
-    padMesh.position.set(0, 0.055, 0);
+    padMesh.position.set(0, 0.035, 0);
     padMesh.receiveShadow = true;
     this.terrainGroup.add(padMesh);
 
-    // 5. Road network: north highway, E/W roads, base->coast link, coastal road
-    const roadTex = createRoadTexture(this.renderer.capabilities.getMaxAnisotropy());
-    const road = (w: number, len: number, x: number, z: number, horizontal: boolean): void => {
-      const t = roadTex.clone();
-      t.repeat.set(1, len / (w * 1.8));
-      t.needsUpdate = true;
-      const m = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, len),
-        new THREE.MeshStandardMaterial({ map: t, roughness: 0.88 })
-      );
-      m.rotation.x = -Math.PI / 2;
-      if (horizontal) m.rotation.z = Math.PI / 2;
-      m.position.set(x, 0.03, z);
-      m.receiveShadow = true;
-      this.terrainGroup.add(m);
-    };
-    road(ROAD_HALF_WIDTH * 2, 560, 0, -PAD_HALF - 280, false);
-    road(SIDE_ROAD_HALF_WIDTH * 2, 560, -PAD_HALF - 280, 0, true);
-    road(SIDE_ROAD_HALF_WIDTH * 2, 560, PAD_HALF + 280, 0, true);
-    road(SIDE_ROAD_HALF_WIDTH * 2, COAST_ROAD_Z - PAD_HALF, 0, (COAST_ROAD_Z + PAD_HALF) / 2, false);
-    road(SIDE_ROAD_HALF_WIDTH * 2, 700, 0, COAST_ROAD_Z, true);
+    // 5. North Tactical Highway & Side Patrol Roads
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: this.textures.asphaltRoad,
+      normalMap: this.textures.concreteNormal,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughness: 0.85,
+      metalness: 0.05,
+    });
+    const roadNorth = new THREE.Mesh(new THREE.PlaneGeometry(7.0, 65), roadMat);
+    roadNorth.rotation.x = -Math.PI / 2;
+    roadNorth.position.set(0, 0.045, -47);
+    roadNorth.receiveShadow = true;
+    this.terrainGroup.add(roadNorth);
 
-    // Floodlight masts at the deck corners (emissive lamps + light pools at night)
-    this.lampGlows = [];
-    this.lampBulbs = [];
-    const poleMat = toonMat({ color: 0x5a5e63, roughness: 0.5, metalness: 0.6 });
-    const glowTex = createGlowTexture();
-    const lc = PAD_HALF + 1.6;
-    [[-lc, -lc], [lc, -lc], [-lc, lc], [lc, lc]].forEach(([lx, lz]) => {
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 8, 8), poleMat);
-      pole.position.set(lx, 4, lz);
-      pole.castShadow = true;
-      const head = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.35, 0.6), poleMat);
-      head.position.set(lx, 8.1, lz);
-      head.lookAt(0, 8.1, 0);
-      const bulbMat = toonMat({ color: 0xfff2c4, emissive: 0xffe2b0, emissiveIntensity: 0.1, clean: true });
-      const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.08, 0.4), bulbMat);
-      bulb.position.set(lx, 7.9, lz);
-      bulb.lookAt(0, 7.9, 0);
-      this.lampBulbs.push(bulbMat);
-      const pool = new THREE.Mesh(
-        new THREE.PlaneGeometry(22, 22),
-        new THREE.MeshBasicMaterial({
-          map: glowTex,
-          color: 0xffd8a0,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        })
-      );
-      pool.rotation.x = -Math.PI / 2;
-      pool.position.set(lx * 0.75, 0.09, lz * 0.75);
-      pool.renderOrder = 3;
-      this.lampGlows.push(pool);
-      this.terrainGroup.add(pole, head, bulb, pool);
+    const roadWest = new THREE.Mesh(new THREE.PlaneGeometry(45, 5.4), roadMat);
+    roadWest.rotation.x = -Math.PI / 2;
+    roadWest.position.set(-37, 0.042, 0);
+    roadWest.receiveShadow = true;
+    this.terrainGroup.add(roadWest);
+
+    const roadEast = new THREE.Mesh(new THREE.PlaneGeometry(45, 5.4), roadMat);
+    roadEast.rotation.x = -Math.PI / 2;
+    roadEast.position.set(37, 0.042, 0);
+    roadEast.receiveShadow = true;
+    this.terrainGroup.add(roadEast);
+
+    // 6. Theater-Unique Military Landmarks (Watchtowers / Containers & Crane / Lifeguard Pier)
+    const landmarks = buildTheaterLandmarks(theaterId, this.textures);
+    this.terrainGroup.add(landmarks);
+
+    // 7. Natural Coastal Groves & Weathered Granite Boulders
+    const isPalm = theaterId === TheaterId.FLORIDA_BEACH || theaterId === TheaterId.LA_COAST;
+    const treePositions: [number, number][] = [
+      [-28, -24], [-34, -18], [-24, -29], [-39, -12], [-30, 12], [-36, 8],
+      [28, -24], [34, -16], [24, -30], [39, -11], [30, 12], [36, 9],
+      [-17, -33], [17, -33], [-45, -24], [45, -24], [-41, 15], [41, 15],
+      [-14, 17], [14, 17], [-25, 19], [25, 19],
+    ];
+    treePositions.forEach(([tx, tz], idx) => {
+      const tree = buildCoastalTreeGroup(isPalm || tz > 13, this.textures);
+      const scale = 0.92 + ((idx * 17) % 10) * 0.036;
+      tree.scale.setScalar(scale);
+      tree.rotation.y = idx * 1.1;
+      tree.position.set(tx, 0, tz);
+      this.terrainGroup.add(tree);
     });
 
-    // 7. Offshore Carrier Task Force (USS Valor + Destroyer)
-    const { fleet, destroyerMuzzleWorldPos } = buildOffshoreFleetGroup();
+    const rockMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rockTex,
+      normalMap: this.textures.grassNormal,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      color: 0x7a7e7b,
+      roughness: 0.92,
+      metalness: 0.05,
+    });
+    const rocks: [number, number, number][] = [
+      [-21, 22, 1.5], [22, 22, 1.7], [-33, 24, 2.2], [34, 23, 2.0], [-14, -23, 1.2], [14, -23, 1.3],
+    ];
+    rocks.forEach(([rx, rz, rs], i) => {
+      const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rs, 1), rockMat);
+      rock.scale.set(1.25, 0.72, 1.08);
+      rock.position.set(rx, rs * 0.28, rz);
+      rock.rotation.set(i, i * 0.7, 0);
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      this.terrainGroup.add(rock);
+    });
+
+    // 8. Offshore Carrier Task Force
+    const { fleet, carrierLaunchPos, destroyerMuzzleWorldPos } = buildOffshoreFleetGroup();
     this.fleetGroup = fleet;
+    this.carrierLaunchPos.copy(carrierLaunchPos);
     this.destroyerMuzzlePos.copy(destroyerMuzzleWorldPos);
     this.terrainGroup.add(fleet);
 
-    // 8. Command HQ at Grid (0,0)
+    // 9. Command HQ at Grid (0,0)
     if (this.hqModel) {
       this.entityGroup.remove(this.hqModel.group);
     }
@@ -606,18 +815,18 @@ export class ApocalypseEngine {
     this.hqModel.group.position.set(0, 0.04, 0);
     this.entityGroup.add(this.hqModel.group);
 
-    // 9. Crisp Tactical Build Grid Overlay (shown cleanly during Build Mode)
+    // 10. Crisp Tactical Build Grid Overlay
     const half = (GRID_SIZE * CELL_SIZE) / 2;
     const gridMat = new THREE.LineBasicMaterial({
-      color: 0x94a3b8,
+      color: 0xe2e8f0,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.34,
     });
     const pts: THREE.Vector3[] = [];
     for (let i = 0; i <= GRID_SIZE; i++) {
       const offset = -half + i * CELL_SIZE;
-      pts.push(new THREE.Vector3(offset, 0.08, -half), new THREE.Vector3(offset, 0.08, half));
-      pts.push(new THREE.Vector3(-half, 0.08, offset), new THREE.Vector3(half, 0.08, offset));
+      pts.push(new THREE.Vector3(offset, 0.09, -half), new THREE.Vector3(offset, 0.09, half));
+      pts.push(new THREE.Vector3(-half, 0.09, offset), new THREE.Vector3(half, 0.09, offset));
     }
     const gridLines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), gridMat);
     this.gridOverlayGroup.add(gridLines);
@@ -625,12 +834,11 @@ export class ApocalypseEngine {
   }
 
   private initTacticalHelpers(): void {
-    // Hover tile indicator
     const tileGeo = new THREE.PlaneGeometry(CELL_SIZE - 0.25, CELL_SIZE - 0.25);
     const tileMat = new THREE.MeshBasicMaterial({
       color: 0x22c55e,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.38,
       depthWrite: false,
     });
     this.hoverTileMesh = new THREE.Mesh(tileGeo, tileMat);
@@ -639,12 +847,11 @@ export class ApocalypseEngine {
     this.hoverTileMesh.visible = false;
     this.fxGroup.add(this.hoverTileMesh);
 
-    // Range preview circle
-    const ringGeo = new THREE.RingGeometry(0.94, 1.0, 40);
+    const ringGeo = new THREE.RingGeometry(0.94, 1.0, 42);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.45,
+      opacity: 0.5,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -654,12 +861,11 @@ export class ApocalypseEngine {
     this.rangeCircleMesh.visible = false;
     this.fxGroup.add(this.rangeCircleMesh);
 
-    // Direct-control aiming reticle
-    const retGeo = new THREE.RingGeometry(0.55, 0.85, 24);
+    const retGeo = new THREE.RingGeometry(0.55, 0.88, 24);
     const retMat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -669,12 +875,11 @@ export class ApocalypseEngine {
     this.directReticleMesh.visible = false;
     this.fxGroup.add(this.directReticleMesh);
 
-    // RTS Waypoint indicator
-    const wpGeo = new THREE.RingGeometry(0.4, 0.72, 16);
+    const wpGeo = new THREE.RingGeometry(0.42, 0.78, 18);
     const wpMat = new THREE.MeshBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -686,7 +891,6 @@ export class ApocalypseEngine {
   }
 
   private spawnInitialSquad(): void {
-    // Clean existing units
     this.units.forEach((u) => {
       this.entityGroup.remove(u.group);
       this.fxGroup.remove(u.selectionRing);
@@ -699,6 +903,7 @@ export class ApocalypseEngine {
       id: string;
       callsign: string;
       role: UnitRole;
+      portrait: PortraitId;
       hotkey: string;
       weaponLabel: string;
       abilityName: string;
@@ -716,120 +921,127 @@ export class ApocalypseEngine {
         id: 'u_rifle',
         callsign: 'Pvt. Reyes',
         role: UnitRole.RIFLEMAN,
+        portrait: 'reyes',
         hotkey: '1',
         weaponLabel: 'M4 Carbine',
         abilityName: 'Frag Grenade',
         isVehicle: false,
         unlocked: true,
-        hp: 150,
-        speed: 8.6,
-        range: 14,
-        damage: 20,
-        fireRate: 4.5,
+        hp: 155,
+        speed: 8.8,
+        range: 14.5,
+        damage: 22,
+        fireRate: 4.6,
         abilityCd: 8,
-        pos: [-6, 0, -8],
+        pos: [-4.5, 0, -5.5],
       },
       {
         id: 'u_breach',
         callsign: 'Cpl. Brooks',
         role: UnitRole.BREACHER,
+        portrait: 'brooks',
         hotkey: '2',
         weaponLabel: 'M870 Shotgun',
         abilityName: 'Breach Charge',
         isVehicle: false,
         unlocked: true,
-        hp: 190,
-        speed: 8.2,
-        range: 10.5,
-        damage: 42,
-        fireRate: 1.8,
+        hp: 195,
+        speed: 8.4,
+        range: 10.8,
+        damage: 44,
+        fireRate: 1.85,
         abilityCd: 9,
-        pos: [6, 0, -8],
+        pos: [4.5, 0, -5.5],
       },
       {
         id: 'u_eng',
         callsign: 'Spc. Vance',
         role: UnitRole.ENGINEER,
+        portrait: 'vance',
         hotkey: '3',
         weaponLabel: 'M249 SAW',
         abilityName: 'Field Repair Pulse',
         isVehicle: false,
         unlocked: true,
-        hp: 165,
-        speed: 8.0,
-        range: 15,
-        damage: 14,
-        fireRate: 7.2,
+        hp: 170,
+        speed: 8.2,
+        range: 15.5,
+        damage: 15,
+        fireRate: 7.4,
         abilityCd: 11,
-        pos: [-9, 0, 7],
+        pos: [-6.5, 0, 5.5],
       },
       {
         id: 'u_sniper',
         callsign: 'Sgt. Kova',
         role: UnitRole.MARKSMAN,
+        portrait: 'kova',
         hotkey: '4',
         weaponLabel: 'M24 Marksman',
         abilityName: 'AP Rail Shot',
         isVehicle: false,
         unlocked: true,
-        hp: 135,
-        speed: 9.0,
-        range: 23,
-        damage: 78,
-        fireRate: 0.95,
+        hp: 140,
+        speed: 9.2,
+        range: 24,
+        damage: 84,
+        fireRate: 1.0,
         abilityCd: 10,
-        pos: [9, 0, 7],
+        pos: [6.5, 0, 5.5],
       },
       {
         id: 'u_tank',
         callsign: 'Ironclad IFV',
         role: UnitRole.IFV_TANK,
+        portrait: 'miller',
         hotkey: '5',
         weaponLabel: '30mm Autocannon',
         abilityName: '105mm HE Shell',
         isVehicle: true,
         unlocked: false,
-        hp: 650,
-        speed: 7.4,
-        range: 20,
-        damage: 45,
-        fireRate: 2.5,
+        hp: 680,
+        speed: 7.6,
+        range: 20.5,
+        damage: 48,
+        fireRate: 2.6,
         abilityCd: 8,
-        pos: [0, 0, -26],
+        pos: [0, 0, -10.5],
       },
       {
         id: 'u_boat',
         callsign: 'Razorback Boat',
         role: UnitRole.PATROL_BOAT,
+        portrait: 'ops',
         hotkey: '6',
         weaponLabel: 'Twin .50 Naval',
         abilityName: 'Coastal Barrage',
         isVehicle: true,
         unlocked: false,
-        hp: 520,
-        speed: 10.5,
-        range: 28,
-        damage: 26,
-        fireRate: 5.5,
+        hp: 540,
+        speed: 10.8,
+        range: 29,
+        damage: 28,
+        fireRate: 5.6,
         abilityCd: 11,
-        pos: [-20, 0, 82],
+        pos: [-12, 0, 31],
       },
       {
         id: 'u_heli',
         callsign: 'Valkyrie Gunship',
         role: UnitRole.GUNSHIP,
+        portrait: 'pilot',
         hotkey: '7',
         weaponLabel: 'M134 Minigun',
         abilityName: 'Hydra Rockets',
         isVehicle: true,
         unlocked: false,
-        hp: 460,
-        speed: 14.0,
-        range: 22,
-        damage: 20,
-        fireRate: 8.5,
+        hp: 480,
+        speed: 14.4,
+        range: 22.5,
+        damage: 22,
+        fireRate: 8.8,
         abilityCd: 10,
-        pos: [22, 9, 20],
+        pos: [12, 6.8, 12],
       },
     ];
 
@@ -840,14 +1052,14 @@ export class ApocalypseEngine {
       this.entityGroup.add(built.group);
 
       const selGeo = new THREE.RingGeometry(
-        d.isVehicle ? 1.85 : 0.72,
-        d.isVehicle ? 2.15 : 0.92,
+        d.isVehicle ? 1.9 : 0.74,
+        d.isVehicle ? 2.25 : 0.96,
         24
       );
       const selMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0.6, 1.6, 2.4),
+        color: 0x38bdf8,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.78,
         side: THREE.DoubleSide,
         depthWrite: false,
       });
@@ -861,6 +1073,7 @@ export class ApocalypseEngine {
         id: d.id,
         callsign: d.callsign,
         role: d.role,
+        portrait: d.portrait,
         hotkey: d.hotkey,
         weaponLabel: d.weaponLabel,
         abilityName: d.abilityName,
@@ -882,17 +1095,11 @@ export class ApocalypseEngine {
         homePos: new THREE.Vector3(d.pos[0], d.pos[1], d.pos[2]),
         waypoint: null,
         stridePhase: 0,
+        recoil: 0,
         hitFlash: 0,
         group: built.group,
         handles: built.handles,
         selectionRing,
-        baseDamage: Math.round(d.damage * rigMult),
-        xp: 0,
-        rank: 1,
-        dashTimer: 0,
-        dashCooldown: 0,
-        dashDir: new THREE.Vector3(),
-        recoil: 0,
       });
     });
 
@@ -900,91 +1107,6 @@ export class ApocalypseEngine {
   }
 
   // ==================== PUBLIC API FOR REACT SHELL ====================
-
-  // ==================== MINIMAP ====================
-
-  private minimap: HTMLCanvasElement | null = null;
-  private minimapTimer = 0;
-  private static readonly MAP_MIN_X = -165;
-  private static readonly MAP_MAX_X = 165;
-  private static readonly MAP_MIN_Z = -175;
-  private static readonly MAP_MAX_Z = 120;
-
-  public attachMinimap(canvas: HTMLCanvasElement | null): void {
-    this.minimap = canvas;
-  }
-
-  /** Jump the command camera to a world point (minimap clicks). */
-  public focusCameraAt(nx: number, ny: number): void {
-    const E = ApocalypseEngine;
-    this.camFocus.x = THREE.MathUtils.clamp(E.MAP_MIN_X + nx * (E.MAP_MAX_X - E.MAP_MIN_X), CAM_MIN_X, CAM_MAX_X);
-    this.camFocus.z = THREE.MathUtils.clamp(E.MAP_MIN_Z + ny * (E.MAP_MAX_Z - E.MAP_MIN_Z), CAM_MIN_Z, CAM_MAX_Z);
-    if (this.cameraMode === CameraControlMode.DIRECT) this.toggleCameraMode();
-  }
-
-  private drawMinimap(): void {
-    const cv = this.minimap;
-    if (!cv) return;
-    const ctx = cv.getContext('2d');
-    if (!ctx) return;
-    const W = cv.width;
-    const H = cv.height;
-    const E = ApocalypseEngine;
-    const mx = (x: number): number => ((x - E.MAP_MIN_X) / (E.MAP_MAX_X - E.MAP_MIN_X)) * W;
-    const mz = (z: number): number => ((z - E.MAP_MIN_Z) / (E.MAP_MAX_Z - E.MAP_MIN_Z)) * H;
-
-    // Terrain
-    ctx.fillStyle = '#26301f';
-    ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#7d7257';
-    ctx.fillRect(0, mz(52), W, mz(SHORE_Z) - mz(52));
-    ctx.fillStyle = '#163449';
-    ctx.fillRect(0, mz(SHORE_Z), W, H - mz(SHORE_Z));
-    // Roads
-    ctx.fillStyle = '#4a4c50';
-    ctx.fillRect(mx(-ROAD_HALF_WIDTH), 0, mx(ROAD_HALF_WIDTH) - mx(-ROAD_HALF_WIDTH), mz(0));
-    ctx.fillRect(0, mz(-SIDE_ROAD_HALF_WIDTH), W, Math.max(2, mz(SIDE_ROAD_HALF_WIDTH) - mz(-SIDE_ROAD_HALF_WIDTH)));
-    ctx.fillRect(0, mz(COAST_ROAD_Z - SIDE_ROAD_HALF_WIDTH), W, Math.max(2, mz(SIDE_ROAD_HALF_WIDTH) - mz(-SIDE_ROAD_HALF_WIDTH)));
-    ctx.fillRect(mx(-SIDE_ROAD_HALF_WIDTH), mz(0), Math.max(2, mx(SIDE_ROAD_HALF_WIDTH) - mx(-SIDE_ROAD_HALF_WIDTH)), mz(COAST_ROAD_Z) - mz(0));
-    // Base deck
-    ctx.fillStyle = '#8f8b80';
-    ctx.fillRect(mx(-PAD_HALF), mz(-PAD_HALF), mx(PAD_HALF) - mx(-PAD_HALF), mz(PAD_HALF) - mz(-PAD_HALF));
-    // Structures
-    ctx.fillStyle = '#d8cfb4';
-    for (const st of this.structures) ctx.fillRect(mx(st.group.position.x) - 2, mz(st.group.position.z) - 2, 4, 4);
-    // HQ
-    ctx.fillStyle = '#e8e2cc';
-    ctx.fillRect(mx(0) - 3, mz(0) - 3, 6, 6);
-    // Crates
-    ctx.fillStyle = '#f2c14e';
-    for (const c of this.crates) {
-      ctx.beginPath();
-      ctx.arc(mx(c.pos.x), mz(c.pos.z), 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Hostiles
-    ctx.fillStyle = '#ff4d3d';
-    for (const z of this.zombies) {
-      const r = z.type === ZombieType.PACK_ALPHA ? 4 : z.type === ZombieType.BREACHER ? 2.5 : 1.7;
-      ctx.fillRect(mx(z.pos.x) - r / 2, mz(z.pos.z) - r / 2, r, r);
-    }
-    // Squad
-    for (const u of this.units) {
-      if (!u.unlocked || !u.alive) continue;
-      ctx.fillStyle = u.id === this.selectedUnitId ? '#ffffff' : '#5fb4ff';
-      ctx.beginPath();
-      ctx.arc(mx(u.pos.x), mz(u.pos.z), u.id === this.selectedUnitId ? 3.2 : 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Camera view marker
-    const f = this.cameraMode === CameraControlMode.DIRECT
-      ? this.units.find((u) => u.id === this.selectedUnitId)?.pos ?? this.camFocus
-      : this.camFocus;
-    const half = this.camDistance * 0.7;
-    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(mx(f.x - half), mz(f.z - half * 0.7), mx(f.x + half) - mx(f.x - half), mz(f.z + half * 0.7) - mz(f.z - half * 0.7));
-  }
 
   public updateMeta(meta: MetaUpgradesState): void {
     this.meta = { ...meta };
@@ -998,6 +1120,8 @@ export class ApocalypseEngine {
 
   public startNewCampaign(theaterId: TheaterId): void {
     this.audio.unlock();
+    this.audio.setSlowMoFilter(false);
+    this.audio.setMusicMood('day');
     this.audio.playPhaseKlaxon(false);
 
     this.clearDynamicEntities();
@@ -1010,12 +1134,24 @@ export class ApocalypseEngine {
 
     this.day = 1;
     this.phase = DayPhase.DAY;
+    this.weather = WeatherType.CLEAR;
     this.phaseTimer = DAY_DURATION;
     this.nightMix = 0;
+    this.duskMix = 0;
+    this.slowMoActive = false;
+    this.timeScale = 1.0;
+
     this.supplies = this.theater.startingSupplies + this.meta.logisticsLevel * 40;
     this.munitions = this.theater.startingMunitions + this.meta.logisticsLevel * 10;
     this.warBondsEarned = 0;
     this.kills = 0;
+    this.comboCount = 0;
+    this.comboTimer = 0;
+    this.peakCombo = 0;
+    this.cratesSpawned = 0;
+    this.cratesCollected = 0;
+    this.barrelKills = 0;
+    this.lastGrade = null;
 
     this.waveQueue = [];
     this.waveTotal = 0;
@@ -1023,10 +1159,8 @@ export class ApocalypseEngine {
     this.selectedFireSupport = null;
     this.selectedStructureId = null;
     this.cameraMode = CameraControlMode.TACTICAL;
-    this.camFocus.set(0, 0, 2);
-    this.camDistance = 34;
-    this.camDistanceTarget = 34;
-    this.camYaw = 0;
+    this.camCtrl.resetTactical(true);
+    this.camCtrl.resetDirect();
 
     this.fireSupportCooldowns = {
       [FireSupportType.AIR_STRIKE]: 0,
@@ -1034,15 +1168,18 @@ export class ApocalypseEngine {
       [FireSupportType.NAPALM_RUN]: 0,
     };
 
-    // Place 2 starter sandbag walls along northern approach for immediate visual grounding
+    // Starter sandbag chokepoints
     this.placeStructureInternal(-1, -2, StructureType.SANDBAG, true);
     this.placeStructureInternal(1, -2, StructureType.SANDBAG, true);
 
     this.spawnDayCrates();
+    this.spawnHazardBarrels();
     this.screen = GameScreen.PLAYING;
     this.pushRadio(
       'Drill Sgt. Miller',
-      'Module 101 live! Fortify the north highway, grab perimeter crates, or press [V] for direct control.',
+      'miller',
+      'calm',
+      'Module 101 live! Fortify the perimeter, grab crates, shoot red fuel barrels at dusk, or press [Shift] for Tactical Slow-Mo.',
       'info'
     );
     this.emitHud(true);
@@ -1050,6 +1187,12 @@ export class ApocalypseEngine {
 
   public returnToTitle(): void {
     this.audio.playUiClick();
+    this.resetPointerState();
+    this.setCanvasCursor('default');
+    this.slowMoActive = false;
+    this.timeScale = 1.0;
+    this.audio.setSlowMoFilter(false);
+    this.audio.setMusicMood('title');
     this.screen = GameScreen.TITLE;
     this.cameraMode = CameraControlMode.TACTICAL;
     this.selectedBuildType = null;
@@ -1059,25 +1202,45 @@ export class ApocalypseEngine {
     this.hoverTileMesh.visible = false;
     this.rangeCircleMesh.visible = false;
     this.directReticleMesh.visible = false;
+    this.rainMesh.visible = false;
     this.emitHud(true);
   }
 
   public togglePause(): void {
     if (this.screen === GameScreen.PLAYING) {
       this.screen = GameScreen.PAUSED;
+      this.resetPointerState();
       this.keys.clear();
-      this.mouseDownLeft = false;
+      this.setCanvasCursor('default');
+      this.audio.setSlowMoFilter(true);
       this.emitHud(true);
     } else if (this.screen === GameScreen.PAUSED) {
       this.screen = GameScreen.PLAYING;
+      this.audio.setSlowMoFilter(this.slowMoActive);
       this.lastTimeMs = performance.now();
       this.emitHud(true);
     }
   }
 
-  public toggleMute(): void {
+  public toggleSlowMo(): void {
+    if (this.screen !== GameScreen.PLAYING) return;
     this.audio.unlock();
-    this.audio.toggleMute();
+    this.slowMoActive = !this.slowMoActive;
+    this.audio.setSlowMoFilter(this.slowMoActive);
+    this.emitHud(true);
+  }
+
+  public toggleMusicMute(): void {
+    this.audio.unlock();
+    const m = this.audio.toggleMusicMute();
+    this.callbacks.onAudioPrefChanged?.(m, this.audio.isSfxMuted());
+    this.emitHud(true);
+  }
+
+  public toggleSfxMute(): void {
+    this.audio.unlock();
+    const s = this.audio.toggleSfxMute();
+    this.callbacks.onAudioPrefChanged?.(this.audio.isMusicMuted(), s);
     this.emitHud(true);
   }
 
@@ -1090,7 +1253,7 @@ export class ApocalypseEngine {
     this.audio.unlock();
     this.audio.playUiClick();
     if (type && STRUCTURE_CATALOG[type].unlockDay > this.day) {
-      this.pushRadio('Ops Command', `Unlocks on Day ${STRUCTURE_CATALOG[type].unlockDay}.`, 'warning');
+      this.pushRadio('Carrier Ops', 'ops', 'alert', `Unlocks on Day ${STRUCTURE_CATALOG[type].unlockDay}.`, 'warning');
       return;
     }
     this.selectedBuildType = this.selectedBuildType === type ? null : type;
@@ -1109,15 +1272,21 @@ export class ApocalypseEngine {
     if (type) {
       const spec = FIRE_SUPPORT_CATALOG[type];
       if (spec.unlockDay > this.day) {
-        this.pushRadio('USS Valor', `${spec.shortName} unlocks on Day ${spec.unlockDay}.`, 'warning');
+        this.pushRadio('USS Valor', 'ops', 'alert', `${spec.shortName} unlocks on Day ${spec.unlockDay}.`, 'warning');
         return;
       }
       if (this.fireSupportCooldowns[type] > 0) {
-        this.pushRadio('USS Valor', `${spec.shortName} reloading (${Math.ceil(this.fireSupportCooldowns[type])}s).`, 'warning');
+        this.pushRadio(
+          'USS Valor',
+          'ops',
+          'alert',
+          `${spec.shortName} reloading (${Math.ceil(this.fireSupportCooldowns[type])}s).`,
+          'warning'
+        );
         return;
       }
       if (this.munitions < spec.costMunitions) {
-        this.pushRadio('USS Valor', `Need ${spec.costMunitions} Munitions for ${spec.shortName}.`, 'warning');
+        this.pushRadio('USS Valor', 'ops', 'alert', `Need ${spec.costMunitions} Munitions for ${spec.shortName}.`, 'warning');
         return;
       }
     }
@@ -1126,12 +1295,18 @@ export class ApocalypseEngine {
     this.gridOverlayGroup.visible = false;
     if (this.selectedFireSupport) {
       this.cameraMode = CameraControlMode.TACTICAL;
-      this.pushRadio('USS Valor', `Click battlefield to designate ${FIRE_SUPPORT_CATALOG[this.selectedFireSupport].shortName} target zone.`, 'support');
+      this.pushRadio(
+        'Viper Flight',
+        'pilot',
+        'calm',
+        `Click battlefield to mark ${FIRE_SUPPORT_CATALOG[this.selectedFireSupport].shortName} zone!`,
+        'support'
+      );
     }
     this.emitHud(true);
   }
 
-  public selectUnit(unitId: string, enterDirect = false): void {
+  public selectUnit(unitId: string, enterDirect = false, centerCamera = false): void {
     const unit = this.units.find((u) => u.id === unitId && u.unlocked);
     if (!unit) return;
     this.audio.unlock();
@@ -1142,26 +1317,67 @@ export class ApocalypseEngine {
     this.selectedStructureId = null;
     this.gridOverlayGroup.visible = false;
     if (enterDirect && unit.alive) {
+      if (this.cameraMode !== CameraControlMode.DIRECT) {
+        this.camCtrl.syncDirectFromTactical();
+      }
       this.cameraMode = CameraControlMode.DIRECT;
+    } else if (centerCamera && this.cameraMode === CameraControlMode.TACTICAL && unit.alive) {
+      this.camCtrl.focusOnPoint(unit.pos.x, unit.pos.z);
     }
     this.emitHud(true);
+  }
+
+  public resetCamera(): void {
+    this.audio.unlock();
+    this.audio.playUiClick();
+    if (this.cameraMode === CameraControlMode.DIRECT) {
+      this.camCtrl.resetDirect();
+    } else {
+      this.camCtrl.resetTactical(false);
+    }
+  }
+
+  public focusSelectedUnit(): void {
+    const unit = this.units.find((u) => u.id === this.selectedUnitId && u.unlocked && u.alive);
+    if (!unit) return;
+    this.audio.unlock();
+    this.audio.playUiClick();
+    if (this.cameraMode === CameraControlMode.TACTICAL) {
+      this.camCtrl.focusOnPoint(unit.pos.x, unit.pos.z, Math.min(this.camCtrl.getTacticalDistance(), 24));
+    } else {
+      this.camCtrl.resetDirect();
+    }
   }
 
   public toggleCameraMode(): void {
     this.audio.unlock();
     this.audio.playUiClick();
     if (this.cameraMode === CameraControlMode.TACTICAL) {
-      const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive)
-        || this.units.find((x) => x.unlocked && x.alive);
+      const u =
+        this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive) ||
+        this.units.find((x) => x.unlocked && x.alive);
       if (!u) return;
       this.selectedUnitId = u.id;
       this.selectedBuildType = null;
       this.selectedFireSupport = null;
       this.selectedStructureId = null;
       this.gridOverlayGroup.visible = false;
+      this.hoverTileMesh.visible = false;
+      this.rangeCircleMesh.visible = false;
+      this.camCtrl.syncDirectFromTactical();
       this.cameraMode = CameraControlMode.DIRECT;
-      this.pushRadio(u.callsign, `Direct control active. WASD move · Aim & Click fire · Space ${u.abilityName}.`, 'info');
+      this.pushRadio(
+        u.callsign,
+        u.portrait,
+        'calm',
+        `Direct control online! WASD Move · LMB Fire · RMB Drag Orbit · Scroll Zoom · Space ${u.abilityName}.`,
+        'info'
+      );
     } else {
+      const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
+      if (u) {
+        this.camCtrl.syncTacticalFromDirect(u.pos);
+      }
       this.cameraMode = CameraControlMode.TACTICAL;
       this.directReticleMesh.visible = false;
     }
@@ -1171,8 +1387,11 @@ export class ApocalypseEngine {
   public startNightEarly(): void {
     if (this.screen !== GameScreen.PLAYING || this.phase !== DayPhase.DAY) return;
     this.audio.unlock();
-    const bonus = Math.min(45, Math.round(this.phaseTimer * 0.9));
+    const bonus = Math.min(50, Math.round(this.phaseTimer * 0.95));
     this.supplies += bonus;
+    if (bonus > 0) {
+      this.spawnPopup(0, 3.8, 0, `+${bonus} SUP`, 'supply');
+    }
     this.beginNightPhase(bonus);
   }
 
@@ -1183,7 +1402,7 @@ export class ApocalypseEngine {
     const spec = STRUCTURE_CATALOG[s.type];
     const cost = Math.round(spec.upgradeCostBase * s.level);
     if (this.supplies < cost) {
-      this.pushRadio('Quartermaster', `Need ${cost} Supplies to upgrade ${spec.shortName}.`, 'warning');
+      this.pushRadio('Spc. Vance', 'vance', 'alert', `Need ${cost} Supplies to upgrade ${spec.shortName}.`, 'warning');
       return;
     }
     this.supplies -= cost;
@@ -1191,8 +1410,8 @@ export class ApocalypseEngine {
     const fortMult = 1 + this.meta.fortificationLevel * 0.15;
     s.maxHp = Math.round(spec.maxHp * fortMult * (1 + (s.level - 1) * 0.45));
     s.hp = s.maxHp;
+    s.spawnAnim = 1.0;
 
-    // Rebuild upgraded model
     const pos = s.group.position.clone();
     this.entityGroup.remove(s.group);
     const rebuilt = buildStructureModel(s.type, this.textures, s.level);
@@ -1202,7 +1421,8 @@ export class ApocalypseEngine {
     s.handles = rebuilt.handles;
 
     this.audio.playBuild();
-    this.spawnBurst(pos.x, 1.2, pos.z, 0xfacc15, 10, 4.5);
+    this.spawnBurst(pos.x, 1.3, pos.z, 0xfacc15, 14, 5.2);
+    this.spawnPopup(pos.x, 2.4, pos.z, `TIER ${s.level}!`, 'supply');
     this.emitHud(true);
   }
 
@@ -1213,13 +1433,15 @@ export class ApocalypseEngine {
     const missingRatio = (s.maxHp - s.hp) / s.maxHp;
     const cost = Math.max(10, Math.round(STRUCTURE_CATALOG[s.type].costSupplies * 0.55 * missingRatio));
     if (this.supplies < cost) {
-      this.pushRadio('Quartermaster', `Need ${cost} Supplies to repair.`, 'warning');
+      this.pushRadio('Spc. Vance', 'vance', 'alert', `Need ${cost} Supplies to repair.`, 'warning');
       return;
     }
     this.supplies -= cost;
     s.hp = s.maxHp;
+    s.spawnAnim = 0.65;
     this.audio.playBuild();
-    this.spawnBurst(s.group.position.x, 1.0, s.group.position.z, 0x4ade80, 8, 3.5);
+    this.spawnBurst(s.group.position.x, 1.0, s.group.position.z, 0x4ade80, 10, 4.0);
+    this.spawnPopup(s.group.position.x, 2.2, s.group.position.z, 'REPAIRED', 'heal');
     this.emitHud(true);
   }
 
@@ -1230,6 +1452,7 @@ export class ApocalypseEngine {
     const s = this.structures[idx];
     const refund = Math.round(STRUCTURE_CATALOG[s.type].costSupplies * 0.65 * s.level);
     this.supplies += refund;
+    this.spawnPopup(s.group.position.x, 2.0, s.group.position.z, `+${refund} SUP`, 'supply');
     this.entityGroup.remove(s.group);
     this.structures.splice(idx, 1);
     this.selectedStructureId = null;
@@ -1241,81 +1464,74 @@ export class ApocalypseEngine {
     const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
     if (!u || u.abilityCooldown > 0) return;
     u.abilityCooldown = u.abilityMaxCooldown;
+    u.recoil = 0.6;
     this.audio.unlock();
 
     const target = this.mouseWorld.clone();
     if (u.role === UnitRole.ENGINEER) {
-      // Field Repair Pulse: heals HQ & nearby structures + squad
-      this.hqHp = Math.min(this.hqMaxHp, this.hqHp + 85);
+      this.hqHp = Math.min(this.hqMaxHp, this.hqHp + 95);
       this.structures.forEach((s) => {
-        if (s.group.position.distanceTo(u.pos) < 16) {
-          s.hp = Math.min(s.maxHp, s.hp + s.maxHp * 0.38);
+        if (s.group.position.distanceTo(u.pos) < 17) {
+          s.hp = Math.min(s.maxHp, s.hp + s.maxHp * 0.42);
         }
       });
       this.units.forEach((ally) => {
-        if (ally.alive && ally.pos.distanceTo(u.pos) < 14) {
-          ally.hp = Math.min(ally.maxHp, ally.hp + 55);
+        if (ally.alive && ally.pos.distanceTo(u.pos) < 15) {
+          ally.hp = Math.min(ally.maxHp, ally.hp + 65);
         }
       });
       this.audio.playPickup();
-      this.fx.healPulse(u.pos.x, u.pos.z, 14);
-      this.fx.healPulse(0, 0, 6);
-      
-      this.pushRadio(u.callsign, 'Field repair pulse deployed!', 'success');
+      this.spawnBurst(u.pos.x, 1.2, u.pos.z, 0x4ade80, 20, 6.5);
+      this.spawnShockwave(u.pos.x, u.pos.z, 9, 0x4ade80);
+      this.spawnPopup(u.pos.x, 2.4, u.pos.z, '+REPAIR PULSE', 'heal');
+      this.pushRadio(u.callsign, u.portrait, 'victory', 'Field repair pulse deployed! Perimeter patched!', 'success');
     } else if (u.role === UnitRole.IFV_TANK) {
       this.audio.playGunshot('cannon');
-      this.fireProjectile(u.pos.x, 1.8, u.pos.z, target.x, 0.5, target.z, 26, u.damage * 3.4, 5.5, false, 7);
+      this.flashMuzzleLight(u.pos.x, 2.2, u.pos.z, 0xffa62b, 5);
+      this.fireProjectile(u.pos.x, 1.8, u.pos.z, target.x, 0.5, target.z, 27, u.damage * 3.5, 5.8, false, 7);
     } else if (u.role === UnitRole.PATROL_BOAT) {
       this.audio.playGunshot('mortar');
       for (let i = 0; i < 3; i++) {
         const ox = (i - 1) * 3.2;
-        this.fireProjectile(u.pos.x, 1.6, u.pos.z, target.x + ox, 0.3, target.z, 22, u.damage * 3.2, 4.8, false, 14);
+        this.fireProjectile(u.pos.x, 1.6, u.pos.z, target.x + ox, 0.3, target.z, 23, u.damage * 3.3, 5.0, false, 14);
       }
     } else if (u.role === UnitRole.GUNSHIP) {
       this.audio.playGunshot('cannon');
       for (let i = 0; i < 4; i++) {
         const ox = (Math.random() - 0.5) * 4.5;
         const oz = (Math.random() - 0.5) * 4.5;
-        this.fireProjectile(u.pos.x, u.pos.y - 0.5, u.pos.z, target.x + ox, 0.4, target.z + oz, 32, u.damage * 3.0, 4.2, false, 2);
+        this.fireProjectile(u.pos.x, u.pos.y - 0.5, u.pos.z, target.x + ox, 0.4, target.z + oz, 34, u.damage * 3.1, 4.4, false, 2);
       }
     } else {
-      // Infantry Frag Grenade / Breach Charge / AP Shot
       this.audio.playGunshot(u.role === UnitRole.MARKSMAN ? 'sniper' : 'mortar');
-      const splash = u.role === UnitRole.MARKSMAN ? 2.8 : 4.6;
-      const mult = u.role === UnitRole.MARKSMAN ? 4.2 : 5.5;
-      this.fireProjectile(u.pos.x, 1.3, u.pos.z, target.x, 0.4, target.z, 22, u.damage * mult, splash, false, 12);
+      const splash = u.role === UnitRole.MARKSMAN ? 3.0 : 4.8;
+      const mult = u.role === UnitRole.MARKSMAN ? 4.4 : 5.6;
+      this.fireProjectile(u.pos.x, 1.3, u.pos.z, target.x, 0.4, target.z, 23, u.damage * mult, splash, false, 12);
     }
     this.emitHud(true);
   }
 
-  public triggerDash(): void {
-    const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
-    if (!u || u.dashCooldown > 0 || u.role === UnitRole.GUNSHIP) return;
-    if (u.dashDir.lengthSq() < 0.01) u.dashDir.set(Math.sin(u.yaw), 0, Math.cos(u.yaw));
-    u.dashDir.normalize();
-    u.dashTimer = 0.24;
-    u.dashCooldown = u.isVehicle ? 2.2 : 1.1;
-    this.fx.smokePuff(u.pos.x, 0.3, u.pos.z, 0x9a8f7a, 1.2, 0.6);
-    this.audio.playUiClick();
-  }
-
-  // ==================== DAY / NIGHT & WAVE DIRECTOR ====================
+  // ==================== DAY / NIGHT, WEATHER & WAVE DIRECTOR ====================
 
   private beginNightPhase(earlyBonus = 0): void {
     this.phase = DayPhase.NIGHT;
     this.phaseTimer = 0;
     this.audio.playPhaseKlaxon(true);
 
-    // Build wave queue scaled by day & theater difficulty
+    // Coastal Night Squall storm on Day 3+ (or 50% chance on Day 2)
+    const isStorm = this.day >= 3 || (this.day === 2 && this.theaterId !== TheaterId.BOOT_CAMP);
+    this.weather = isStorm ? WeatherType.STORM : WeatherType.CLEAR;
+    this.rainMesh.visible = isStorm;
+
     const diff = this.theater.difficultyScale;
     const countBase = Math.round((12 + this.day * 7) * diff);
     const queue: ZombieType[] = [];
 
     for (let i = 0; i < countBase; i++) {
       const r = Math.random();
-      if (this.day >= 3 && r > 0.86) {
+      if (this.day >= 3 && r > 0.85) {
         queue.push(ZombieType.BREACHER);
-      } else if (this.day >= 2 && r > 0.68) {
+      } else if (this.day >= 2 && r > 0.67) {
         queue.push(ZombieType.SPITTER);
       } else if (this.day >= 2 && r > 0.44) {
         queue.push(ZombieType.SPRINTER);
@@ -1323,60 +1539,81 @@ export class ApocalypseEngine {
         queue.push(ZombieType.SHAMBLER);
       }
     }
-    // Apex Pack Alpha Boss on Day 4+ or final night
-    if (this.day >= 4 || this.day === this.theater.totalNights) {
+
+    const hasBoss = this.day >= 4 || this.day === this.theater.totalNights;
+    if (hasBoss) {
       queue.push(ZombieType.PACK_ALPHA);
       if (this.day >= 5) queue.push(ZombieType.PACK_ALPHA);
     }
 
     this.waveQueue = queue;
     this.waveTotal = queue.length;
-    this.spawnTimer = 0.8;
+    this.spawnTimer = 0.75;
+    this.audio.setMusicMood(hasBoss ? 'boss' : 'night');
 
-    const bonusText = earlyBonus > 0 ? ` (+${earlyBonus} early readiness Supplies)` : '';
-    this.showBanner(
-      `Night ${this.day} of ${this.theater.totalNights}`,
-      this.day === this.theater.totalNights ? 'FINAL STAND' : 'HOLD THE LINE',
-      `${queue.length} hostiles inbound · highway, treelines & surf`,
-      'night',
-      3
-    );
+    const stormNote = isStorm ? ' Coastal squall moving in!' : '';
+    const bonusText = earlyBonus > 0 ? ` (+${earlyBonus} early bonus)` : '';
     this.pushRadio(
-      'Perimeter Radar',
-      `Night ${this.day} horde inbound across highway & surf!${bonusText}`,
+      'Drill Sgt. Miller',
+      'miller',
+      'alert',
+      `Night ${this.day} assault inbound!${stormNote}${bonusText} Use [Shift] Slow-Mo if the line gets tight!`,
       'warning'
     );
     this.emitHud(true);
   }
 
   private completeNightAndAdvanceDay(): void {
-    // Check theater victory
     const bondGain = 25 + this.day * 15;
     this.warBondsEarned += bondGain;
+    this.rainMesh.visible = false;
+    this.weather = WeatherType.CLEAR;
 
     if (this.day >= this.theater.totalNights) {
-      this.warBondsEarned += this.theater.bondReward;
+      this.slowMoActive = false;
+      this.timeScale = 1.0;
+      this.audio.setSlowMoFilter(false);
+      this.audio.setMusicMood('title');
+      this.audio.playVictoryFanfare();
+
+      const grade = computeMissionGrade({
+        hqHp: this.hqHp,
+        hqMaxHp: this.hqMaxHp,
+        cratesCollected: this.cratesCollected,
+        cratesSpawned: this.cratesSpawned,
+        peakCombo: this.peakCombo,
+        barrelKills: this.barrelKills,
+        victory: true,
+      });
+      this.lastGrade = grade;
+      this.warBondsEarned += this.theater.bondReward + grade.rankBonusBonds;
       this.screen = GameScreen.VICTORY;
-      this.banner = null;
-      this.audio.playPhaseKlaxon(false);
+
+      // Launch celebratory flares from offshore fleet!
+      this.spawnBurst(-16, 12, 36, 0xfacc15, 28, 12);
+      this.spawnBurst(14, 12, 36, 0x38bdf8, 28, 12);
+      this.spawnBurst(0, 14, 24, 0x4ade80, 24, 10);
+
       this.callbacks.onRunEnded({
         victory: true,
         theaterId: this.theaterId,
         dayReached: this.day,
         kills: this.kills,
+        peakCombo: this.peakCombo,
         warBondsEarned: this.warBondsEarned,
+        grade,
       });
       this.emitHud(true);
       return;
     }
 
-    // Advance to next Day
+    // Advance to Dawn
     this.day += 1;
     this.phase = DayPhase.DAY;
     this.phaseTimer = DAY_DURATION;
+    this.audio.setMusicMood('day');
     this.audio.playPhaseKlaxon(false);
 
-    // Dawn economy income (base + Ammo Depots)
     let depotSupplies = 0;
     let depotMunitions = 0;
     this.structures.forEach((s) => {
@@ -1385,13 +1622,13 @@ export class ApocalypseEngine {
         depotMunitions += 25 * s.level;
       }
     });
-    const baseSup = 95 + this.day * 20 + depotSupplies;
-    const baseMun = 35 + this.day * 10 + depotMunitions;
+    const baseSup = 100 + this.day * 22 + depotSupplies;
+    const baseMun = 38 + this.day * 10 + depotMunitions;
     this.supplies += baseSup;
     this.munitions += baseMun;
+    this.spawnPopup(0, 4.4, 0, `+${baseSup} SUP · +${baseMun} MUN`, 'supply');
 
-    // Heal HQ slightly & revive squad at dawn
-    this.hqHp = Math.min(this.hqMaxHp, this.hqHp + 110);
+    this.hqHp = Math.min(this.hqMaxHp, this.hqHp + 120);
     this.units.forEach((u) => {
       if (u.unlocked) {
         u.alive = true;
@@ -1401,7 +1638,6 @@ export class ApocalypseEngine {
       }
     });
 
-    // Unlock combined-arms vehicles on Day 3!
     if (this.day === 3) {
       this.units.forEach((u) => {
         if (u.isVehicle && !u.unlocked) {
@@ -1409,40 +1645,34 @@ export class ApocalypseEngine {
           u.alive = true;
           u.hp = u.maxHp;
           u.group.visible = true;
+          this.spawnBurst(u.pos.x, 1.5, u.pos.z, 0x38bdf8, 14, 6);
         }
       });
     }
 
     this.spawnDayCrates();
-    this.showBanner(
-      'Dawn Breaks',
-      this.day === 3 ? 'ARMOR ARRIVED' : `DAY ${this.day}`,
-      this.day === 3 ? 'IFV, patrol boat & gunship ready · keys 5 6 7' : `Night survived! +${baseSup} Supplies · +${baseMun} Munitions`,
-      this.day === 3 ? 'unlock' : 'dawn',
-      3.2
-    );
+    this.spawnHazardBarrels();
     const mod = getCurriculumForDay(this.day);
     this.pushRadio(
-      'Carrier Task Force',
-      `Dawn Day ${this.day} — ${mod.code}: ${mod.title}. +${baseSup} Sup / +${baseMun} Mun.`,
+      'Carrier Ops',
+      'ops',
+      'victory',
+      `Dawn Day ${this.day} — ${mod.code}: ${mod.title}! +${baseSup} Sup / +${baseMun} Mun.`,
       'success'
     );
     this.emitHud(true);
   }
 
   private spawnDayCrates(): void {
-    // Clear leftover crates
     this.crates.forEach((c) => this.entityGroup.remove(c.group));
     this.crates = [];
 
     const spots: [number, number][] = [
-      [-42, -38],
-      [46, -34],
-      [-8, -78],
-      [-68, 22],
-      [70, 26],
-      [-30, 48],
-      [34, 46],
+      [-18, -16],
+      [18, -15],
+      [0, -24],
+      [-19, 17],
+      [19, 18],
     ];
     spots.forEach(([x, z], idx) => {
       const group = buildScavengeCrateModel(this.textures);
@@ -1453,8 +1683,86 @@ export class ApocalypseEngine {
         pos: new THREE.Vector3(x, 0, z),
         group,
         bobPhase: idx * 1.2,
+        spawnAnim: 1.0,
+      });
+      this.cratesSpawned += 1;
+    });
+  }
+
+  private spawnHazardBarrels(): void {
+    this.barrels.forEach((b) => this.entityGroup.remove(b.group));
+    this.barrels = [];
+
+    // Strategic kill-zone red explosive barrels along approach lanes
+    const barrelSpots: [number, number][] = [
+      [-2.2, -18.5],
+      [2.6, -21.5],
+      [-18.5, -1.5],
+      [18.5, 1.5],
+      [0, 19.5],
+    ];
+    barrelSpots.forEach(([bx, bz], idx) => {
+      const group = buildExplosiveBarrelModel(this.textures);
+      group.position.set(bx, 0.04, bz);
+      this.entityGroup.add(group);
+      this.barrels.push({
+        id: `barrel_${this.day}_${idx}`,
+        pos: new THREE.Vector3(bx, 0, bz),
+        hp: 35,
+        spawnAnim: 1.0,
+        group,
       });
     });
+  }
+
+  private detonateBarrel(barrel: ExplosiveBarrelEntity): void {
+    const idx = this.barrels.indexOf(barrel);
+    if (idx === -1) return;
+    this.barrels.splice(idx, 1);
+    this.entityGroup.remove(barrel.group);
+
+    const bx = barrel.pos.x;
+    const bz = barrel.pos.z;
+    this.audio.playExplosion('heavy');
+    this.camCtrl.addShake(0.85);
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.05);
+    this.flashMuzzleLight(bx, 2.2, bz, 0xff5a1f, 9);
+    this.spawnShockwave(bx, bz, 7.2, 0xf97316);
+    this.spawnBurst(bx, 1.2, bz, 0xf97316, 28, 10.5);
+    this.spawnBurst(bx, 1.4, bz, 0xfef08a, 14, 6.2);
+    this.spawnScorchDecal(bx, bz);
+    this.spawnPopup(bx, 2.8, bz, 'BARREL BOOM!', 'blast');
+
+    // Damage all nearby zombies and credit barrel kills
+    const blastRadius = 7.6;
+    const blastDmg = 285 * (1 + (this.day - 1) * 0.15);
+    let killedHere = 0;
+    for (let i = this.zombies.length - 1; i >= 0; i--) {
+      const z = this.zombies[i];
+      const d = Math.hypot(z.pos.x - bx, z.pos.z - bz);
+      if (d <= blastRadius) {
+        const beforeAlive = this.zombies.length;
+        this.damageZombie(z, blastDmg * (1 - (d / blastRadius) * 0.35), undefined, true);
+        if (this.zombies.length < beforeAlive) killedHere++;
+      }
+    }
+    this.barrelKills += killedHere;
+
+    // Chain-reaction detonate adjacent fuel barrels!
+    const chainTargets = this.barrels.filter(
+      (other) => Math.hypot(other.pos.x - bx, other.pos.z - bz) < 8.2
+    );
+    chainTargets.forEach((other) => this.detonateBarrel(other));
+
+    if (killedHere >= 3) {
+      this.pushRadio(
+        'Cpl. Brooks',
+        'brooks',
+        'victory',
+        `Direct barrel hit! Cleared ${killedHere} hostiles in one blast!`,
+        'success'
+      );
+    }
   }
 
   // ==================== BUILD & FIRE SUPPORT ACTIONS ====================
@@ -1472,7 +1780,7 @@ export class ApocalypseEngine {
   }
 
   private canPlaceAt(gx: number, gz: number): boolean {
-    if (gx === 0 && gz === 0) return false; // Command HQ tile
+    if (gx === 0 && gz === 0) return false;
     return !this.structures.some((s) => s.gx === gx && s.gz === gz);
   }
 
@@ -1487,8 +1795,10 @@ export class ApocalypseEngine {
     if (!free) {
       if (this.supplies < spec.costSupplies || this.munitions < spec.costMunitions) {
         this.pushRadio(
-          'Quartermaster',
-          `Insufficient resources for ${spec.shortName} (${spec.costSupplies} Sup / ${spec.costMunitions} Mun).`,
+          'Spc. Vance',
+          'vance',
+          'alert',
+          `Need ${spec.costSupplies} Sup / ${spec.costMunitions} Mun for ${spec.shortName}.`,
           'warning'
         );
         return false;
@@ -1515,13 +1825,16 @@ export class ApocalypseEngine {
       fireCooldown: 0,
       kills: 0,
       hitFlash: 0,
+      spawnAnim: free ? 0 : 1.0,
+      recoil: 0,
       group: built.group,
       handles: built.handles,
     });
 
     if (!free) {
       this.audio.playBuild();
-      this.spawnBurst(x, 0.8, z, 0xd4c5a3, 9, 4.0);
+      this.spawnBurst(x, 0.8, z, 0xe8d9b5, 12, 4.8);
+      this.spawnShockwave(x, z, 2.4, 0xf59e0b);
       this.emitHud(true);
     }
     return true;
@@ -1532,7 +1845,6 @@ export class ApocalypseEngine {
     if (this.munitions < spec.costMunitions || this.fireSupportCooldowns[type] > 0) return;
 
     this.munitions -= spec.costMunitions;
-    // Comms Relays + Naval Gunnery meta upgrade reduce cooldown
     const commsCount = this.structures.filter((s) => s.type === StructureType.COMMS_RELAY).length;
     const cdMult = Math.max(
       0.38,
@@ -1541,12 +1853,11 @@ export class ApocalypseEngine {
     this.fireSupportCooldowns[type] = spec.cooldown * cdMult;
     this.selectedFireSupport = null;
 
-    // Glowing red target laser zone
-    const ringGeo = new THREE.RingGeometry(spec.radius - 0.45, spec.radius, 36);
+    const ringGeo = new THREE.RingGeometry(spec.radius - 0.5, spec.radius, 36);
     const ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(2.4, 0.3, 0.25),
+      color: 0xef4444,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -1558,26 +1869,42 @@ export class ApocalypseEngine {
     const active: ActiveFireSupport = {
       type,
       target: target.clone(),
-      timer: 1.45,
+      timer: 1.35,
       impacted: false,
       ringMesh,
     };
 
     if (type === FireSupportType.AIR_STRIKE || type === FireSupportType.NAPALM_RUN) {
+      // Launch F/A-18 straight from offshore USS Valor carrier deck!
       const jet = buildStrikeJetModel();
-      jet.position.set(target.x - 52, 17, target.z + 36);
-      jet.lookAt(target.x + 52, 17, target.z - 36);
+      const startPos = this.carrierLaunchPos.clone().add(new THREE.Vector3(0, 7, 0));
+      const dir = new THREE.Vector3(
+        target.x - startPos.x,
+        0,
+        target.z - startPos.z
+      ).normalize();
+      jet.position.copy(startPos);
+      jet.lookAt(target.x + dir.x * 40, startPos.y + 3, target.z + dir.z * 40);
       this.fxGroup.add(jet);
       active.jetGroup = jet;
+      active.jetDir = dir;
       this.audio.playJetFlyover();
       this.pushRadio(
         'Viper Flight',
-        `${spec.shortName} inbound on your smoke! Danger close!`,
+        'pilot',
+        'alert',
+        `Launched off USS Valor! ${spec.shortName} hot on target!`,
         'support'
       );
     } else {
-      // Offshore Destroyer 5-inch Salvo
       this.audio.playExplosion('medium');
+      this.flashMuzzleLight(
+        this.destroyerMuzzlePos.x,
+        this.destroyerMuzzlePos.y + 1,
+        this.destroyerMuzzlePos.z,
+        0xffa500,
+        8
+      );
       for (let i = 0; i < 4; i++) {
         const ox = (Math.random() - 0.5) * 6.5;
         const oz = (Math.random() - 0.5) * 6.5;
@@ -1590,15 +1917,17 @@ export class ApocalypseEngine {
           0.3,
           target.z + oz,
           36 + i * 2.5,
-          spec.damage * 0.45 * dmgMult,
-          spec.radius * 0.58,
+          spec.damage * 0.48 * dmgMult,
+          spec.radius * 0.6,
           false,
           16
         );
       }
       this.pushRadio(
         'USS Arleigh Burke',
-        'Naval battery shot out! Four rounds splashing on target!',
+        'ops',
+        'alert',
+        '5-inch Naval Battery shot out! Four shells splashing!',
         'support'
       );
     }
@@ -1618,12 +1947,7 @@ export class ApocalypseEngine {
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
       this.update(dt, now * 0.001);
-      this.updatePresentation(dt, now * 0.001);
-      if (this.postfx) {
-        this.postfx.render();
-      } else {
-        this.renderer.render(this.scene, this.camera);
-      }
+      this.renderer.render(this.scene, this.camera);
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -1661,34 +1985,30 @@ export class ApocalypseEngine {
   }
 
   private update(dt: number, elapsed: number): void {
-    // Animate fleet bobbing in all screens
-    if (this.fleetGroup) {
-      this.fleetGroup.position.y = Math.sin(elapsed * 1.1) * 0.22;
-      this.fleetGroup.rotation.z = Math.sin(elapsed * 0.7) * 0.008;
-    }
-    if (this.hqModel?.handles.radar) {
-      this.hqModel.handles.radar.rotation.y += dt * 1.4;
-    }
+    // Animate ocean vertex swells, shoreline surf, clouds, HQ flag & radar across all screens
+    this.updateDioramaAtmosphere(dt, elapsed);
 
-    // Title screen atmospheric pan
     if (this.screen === GameScreen.TITLE) {
-      this.titleOrbitAngle += dt * 0.035;
-      const r = 70;
+      this.titleOrbitAngle += dt * 0.14;
+      const r = 34;
       this.camera.position.set(
-        Math.sin(this.titleOrbitAngle) * r + 10,
-        24 + Math.sin(elapsed * 0.3) * 1.5,
-        Math.cos(this.titleOrbitAngle) * r + 10
+        Math.sin(this.titleOrbitAngle) * r,
+        18.2 + Math.sin(elapsed * 0.45) * 1.2,
+        Math.cos(this.titleOrbitAngle) * r + 6
       );
-      this.camera.lookAt(12, 2, 6);
-      this.updateDayNightLighting(0.08, dt);
-      this.animateIdleSquad(dt, elapsed);
-      this.fx.update(dt);
+      this.camera.lookAt(0, 1.8, 4);
+      this.updateDayNightLighting(0.08, 0.15, dt);
       return;
     }
 
     if (this.screen !== GameScreen.PLAYING) {
       return;
     }
+
+    // Smoothly interpolate Tactical Slow-Mo timeScale while keeping camera/UI at full 1.0x!
+    const desiredScale = this.slowMoActive ? 0.25 : 1.0;
+    this.timeScale = THREE.MathUtils.damp(this.timeScale, desiredScale, 12, dt);
+    const simDt = dt * this.timeScale;
 
     // Hitstop micro-freeze for heavy explosions
     if (this.hitstopTimer > 0) {
@@ -1697,52 +2017,65 @@ export class ApocalypseEngine {
       return;
     }
 
+    // Muzzle/blast dynamic point-light decay
+    if (this.muzzleLightTimer > 0) {
+      this.muzzleLightTimer -= dt;
+      this.muzzleLight.intensity = Math.max(0, (this.muzzleLightTimer / 0.12) * 7.5);
+    } else {
+      this.muzzleLight.intensity = 0;
+    }
+
     // Radio alert fade
     if (this.radioAlertTimer > 0) {
       this.radioAlertTimer -= dt;
+      if (this.radioAlert && this.radioAlertTimer < 2.2) {
+        this.radioAlert.talking = false;
+      }
       if (this.radioAlertTimer <= 0) {
         this.radioAlert = null;
       }
     }
 
-    // Combo window + banner lifetime
+    // Combo streak decay
     if (this.comboTimer > 0) {
-      this.comboTimer -= dt;
+      this.comboTimer -= simDt;
       if (this.comboTimer <= 0) {
-        this.combo = 0;
-        this.comboTimer = 0;
+        this.comboCount = 0;
       }
     }
-    if (this.bannerTimer > 0) {
-      this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) this.banner = null;
-    }
-    if (this.damagePulse > 0) this.damagePulse = Math.max(0, this.damagePulse - dt * 1.6);
 
     // Fire support cooldowns
     (Object.keys(this.fireSupportCooldowns) as FireSupportType[]).forEach((k) => {
       if (this.fireSupportCooldowns[k] > 0) {
-        this.fireSupportCooldowns[k] = Math.max(0, this.fireSupportCooldowns[k] - dt);
+        this.fireSupportCooldowns[k] = Math.max(0, this.fireSupportCooldowns[k] - simDt);
       }
     });
 
-    // Day / Night Cycle Timer
+    // Day / Golden Dusk / Night Lighting + Storm Lightning
     const targetNight = this.phase === DayPhase.NIGHT ? 1.0 : 0.0;
-    this.updateDayNightLighting(targetNight, dt);
+    const isGoldenDusk = this.phase === DayPhase.DAY && this.phaseTimer <= 12;
+    const targetDusk = isGoldenDusk ? 1.0 - this.phaseTimer / 12 : 0.0;
+    if (isGoldenDusk && this.weather === WeatherType.CLEAR) {
+      this.weather = WeatherType.DUSK;
+    }
+    this.updateDayNightLighting(targetNight, targetDusk, dt);
+
+    if (this.weather === WeatherType.STORM) {
+      this.updateRainAndLightning(simDt, dt);
+    }
 
     if (this.phase === DayPhase.DAY) {
-      this.phaseTimer -= dt;
+      this.phaseTimer -= simDt;
       if (this.phaseTimer <= 0) {
         this.beginNightPhase(0);
       }
     } else {
-      // Spawn zombies from wave queue
       if (this.waveQueue.length > 0) {
-        this.spawnTimer -= dt;
+        this.spawnTimer -= simDt;
         if (this.spawnTimer <= 0) {
           const zType = this.waveQueue.shift()!;
           this.spawnZombie(zType);
-          const pace = Math.max(0.45, 1.45 - this.day * 0.14);
+          const pace = Math.max(0.45, 1.42 - this.day * 0.14);
           this.spawnTimer = pace * (0.7 + Math.random() * 0.6);
         }
       } else if (this.zombies.length === 0) {
@@ -1750,18 +2083,18 @@ export class ApocalypseEngine {
       }
     }
 
-    this.updateUnits(dt, elapsed);
-    this.updateStructures(dt, elapsed);
-    this.updateZombies(dt, elapsed);
-    this.updateProjectiles(dt);
-    this.updateActiveFireSupports(dt);
-    this.updateCrates(dt, elapsed);
-    this.updateParticles(dt);
-    this.updateCorpses(dt);
-    this.fx.update(dt);
+    this.updateUnits(simDt, elapsed);
+    this.updateStructures(simDt, elapsed);
+    this.updateZombies(simDt, elapsed);
+    this.updateBarrels(simDt);
+    this.updateProjectiles(simDt);
+    this.updateActiveFireSupports(simDt);
+    this.updateCrates(simDt, elapsed);
+    this.updateParticles(simDt);
+    this.updateShockwaves(simDt);
+    this.updateFloatingPopups(dt);
     this.updateCamera(dt);
 
-    // Decay waypoint visual pulse
     if (this.waypointPulse > 0) {
       this.waypointPulse -= dt;
       const s = 1 + (1 - Math.max(0, this.waypointPulse)) * 0.7;
@@ -1769,215 +2102,184 @@ export class ApocalypseEngine {
       if (this.waypointPulse <= 0) this.waypointMesh.visible = false;
     }
 
-    this.minimapTimer -= dt;
-    if (this.minimapTimer <= 0) {
-      this.minimapTimer = 0.1;
-      this.drawMinimap();
-    }
-
-    // Throttled HUD snapshot push (~10Hz) so React stays buttery smooth
     this.hudEmitTimer += dt;
-    if (this.hudEmitTimer >= 0.1) {
+    if (this.hudEmitTimer >= 0.085) {
       this.hudEmitTimer = 0;
       this.emitHud(false);
     }
   }
 
-  private updateDayNightLighting(targetNight: number, dt: number): void {
-    this.nightMix = THREE.MathUtils.damp(this.nightMix, targetNight, 1.4, dt);
-    const n = this.nightMix;
+  private updateDioramaAtmosphere(dt: number, elapsed: number): void {
+    // Rolling coastal ocean normals & realistic wave swell displacement
+    this.textures.oceanPixel.offset.y = -(elapsed * 0.06) % 1;
+    this.textures.oceanPixel.offset.x = Math.sin(elapsed * 0.3) * 0.03;
+    this.textures.waterNormal.offset.y = -(elapsed * 0.09) % 1;
+    this.textures.waterNormal.offset.x = (elapsed * 0.035) % 1;
 
-    // Horizon/fog colour follows the sky palette
+    if (this.oceanMesh && this.oceanBaseY) {
+      const posAttr = this.oceanMesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < posAttr.count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const wave = Math.sin(vx * 0.07 + elapsed * 1.45) * 0.22 + Math.cos(vz * 0.13 + elapsed * 1.1) * 0.16;
+        posAttr.setY(i, this.oceanBaseY[i] + wave);
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    if (this.surfFoamMesh) {
+      this.surfFoamMesh.position.z = 27.6 + Math.sin(elapsed * 1.7) * 0.55;
+      (this.surfFoamMesh.material as THREE.MeshBasicMaterial).opacity =
+        0.26 + Math.sin(elapsed * 1.7) * 0.12;
+    }
+
+    if (this.fleetGroup) {
+      this.fleetGroup.position.y = Math.sin(elapsed * 1.05) * 0.24;
+      this.fleetGroup.rotation.z = Math.sin(elapsed * 0.65) * 0.008;
+    }
+
+    if (this.hqModel?.handles.radar) {
+      this.hqModel.handles.radar.rotation.y += dt * 1.35;
+    }
+    if (this.hqModel?.handles.flagMesh) {
+      const fPos = this.hqModel.handles.flagMesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < fPos.count; i++) {
+        const fx = fPos.getX(i);
+        const factor = (fx + 0.725) / 1.45;
+        fPos.setZ(i, Math.sin(elapsed * 6.0 + fx * 3.5) * 0.13 * factor);
+      }
+      fPos.needsUpdate = true;
+    }
+
+    // Drift soft cumulus clouds lazily overhead
+    for (let i = 0; i < this.clouds.length; i++) {
+      const c = this.clouds[i];
+      c.x += c.speed * dt;
+      if (c.x > 105) c.x = -105;
+      _v1.set(c.x, c.y, c.z);
+      _scaleVec.set(c.sx, c.sy, c.sz);
+      _mat4.compose(_v1, _quat.identity(), _scaleVec);
+      this.cloudMesh.setMatrixAt(i, _mat4);
+    }
+    this.cloudMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateRainAndLightning(simDt: number, dt: number): void {
+    for (let i = 0; i < this.rainDrops.length; i++) {
+      const r = this.rainDrops[i];
+      r.y -= r.speed * simDt;
+      r.x -= 4.2 * simDt;
+      if (r.y < 0.2) {
+        r.y = 24 + Math.random() * 6;
+        r.x = (Math.random() - 0.5) * 76;
+        r.z = (Math.random() - 0.5) * 72;
+      }
+      _v1.set(r.x, r.y, r.z);
+      _quat.setFromAxisAngle(_v2.set(0, 0, 1), 0.16);
+      _scaleVec.set(1, 1, 1);
+      _mat4.compose(_v1, _quat, _scaleVec);
+      this.rainMesh.setMatrixAt(i, _mat4);
+    }
+    this.rainMesh.instanceMatrix.needsUpdate = true;
+
+    this.lightningTimer -= dt;
+    if (this.lightningTimer <= 0) {
+      this.lightningTimer = 7 + Math.random() * 9;
+      this.lightningFlash = 1.0;
+      this.audio.playThunder();
+    }
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.2);
+    }
+  }
+
+  private updateDayNightLighting(targetNight: number, targetDusk: number, dt: number): void {
+    this.nightMix = THREE.MathUtils.damp(this.nightMix, targetNight, 1.9, dt);
+    this.duskMix = THREE.MathUtils.damp(this.duskMix, targetDusk, 2.2, dt);
+
+    // Horizon / Fog color: Coastal Day -> Golden Dusk -> Deep Moonlit Night
     _colorA.setHex(this.theater.fogDay);
+    if (this.duskMix > 0.01) {
+      _colorB.setHex(this.theater.fogDusk);
+      _colorA.lerp(_colorB, this.duskMix * (1 - this.nightMix));
+    }
     _colorB.setHex(this.theater.fogNight);
-    _colorA.lerp(_colorB, n);
-    if (this.scene.background instanceof THREE.Color) this.scene.background.copy(_colorA);
+    _colorA.lerp(_colorB, this.nightMix);
+    if (this.lightningFlash > 0) {
+      _colorA.lerp(_colorB.setHex(0xcbdcf0), this.lightningFlash * 0.42);
+    }
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(_colorA);
+    }
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(_colorA);
-      this.scene.fog.density = THREE.MathUtils.lerp(0.0019, 0.0042, n);
+      this.scene.fog.density = THREE.MathUtils.lerp(0.0062, 0.0115, this.nightMix);
     }
 
-    // Sun arcs down to a golden dusk, then becomes cool moonlight from the other side
-    const dusk = Math.sin(Math.PI * n);
-    this.sunDir.set(
-      THREE.MathUtils.lerp(0.55, -0.45, n),
-      THREE.MathUtils.lerp(0.62, 0.7, n) - dusk * 0.4,
-      THREE.MathUtils.lerp(0.35, -0.3, n)
-    ).normalize();
-    _colorA.setHex(0xfff0d2);
-    _colorB.setHex(0x7d9be0);
-    _colorA.lerp(_colorB, n);
-    _colorA.lerp(_duskColor, dusk * 0.45);
-    this.sunLight.color.copy(_colorA);
-    this.sunLight.intensity = THREE.MathUtils.lerp(3.4, 0.45, n);
-
-    _colorA.setHex(0xbcd6f0).lerp(_colorB.setHex(0x1e2a4a), n);
-    this.hemiLight.color.copy(_colorA);
-    _colorA.setHex(0x5d5a45).lerp(_colorB.setHex(0x0e1118), n);
-    this.hemiLight.groundColor.copy(_colorA);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.9, 0.38, n);
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.35, 0.7, n);
-
-    // Base lights wake up at dusk
-    this.hqLight.intensity = THREE.MathUtils.smoothstep(n, 0.3, 0.9) * 60;
-    const lampOn = THREE.MathUtils.smoothstep(n, 0.25, 0.8);
-    this.lampGlows.forEach((g) => ((g.material as THREE.MeshBasicMaterial).opacity = lampOn * 0.4));
-    this.lampBulbs.forEach((m) => (m.emissiveIntensity = 0.1 + lampOn * 6));
-  }
-
-  /** Per-frame visual systems that run on every screen (sky, water, post FX). */
-  private updatePresentation(dt: number, elapsed: number): void {
-    this.elapsed = elapsed;
-    const n = this.nightMix;
-    windUniforms.uWindTime.value = elapsed;
-
-    // Keep the shadow frustum centred on what the camera is looking at
-    const focus = this.cameraMode === CameraControlMode.DIRECT
-      ? this.units.find((u) => u.id === this.selectedUnitId)?.pos ?? this.camFocus
-      : this.camFocus;
-    this.sunLight.target.position.set(focus.x, 0, focus.z);
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(120).add(this.sunLight.target.position);
-
-    this.sky.update(this.camera, n, elapsed, this.sunDir);
-    this.clouds.update(dt, n, this.sunDir, this.camera.position);
-    if (this.oceanMat) {
-      const u = this.oceanMat.uniforms;
-      u.uTime.value = elapsed;
-      u.uNight.value = n;
-      u.uSunDir.value.copy(this.sunDir);
-      u.uSunColor.value.copy(this.sunLight.color);
-      u.uAmbient.value.setScalar(THREE.MathUtils.lerp(1.0, 0.25, n));
-      if (this.scene.background instanceof THREE.Color) u.uSkyColor.value.copy(this.scene.background);
-    }
-    this.flashes.update(dt, n);
-    this.popups.update(dt);
-    if (this.screenFlash > 0) this.screenFlash = Math.max(0, this.screenFlash - dt * 3.5);
-
-    // Ambient life: pollen by day, fireflies by night
-    this.ambientTimer -= dt;
-    if (this.ambientTimer <= 0) {
-      this.ambientTimer = 0.08;
-      const fx = this.camFocus.x + (Math.random() - 0.5) * 60;
-      const fz = this.camFocus.z + (Math.random() - 0.5) * 50;
-      if (Math.abs(fx) > 15 || Math.abs(fz) > 15) {
-        if (n > 0.5) {
-          this.fx.ambientMote(fx, 0.4 + Math.random() * 1.5, Math.min(fz, 14), 0xd9ff6b, 0.22, 2.5 + Math.random() * 2);
-        }
+    // Update procedural atmospheric sky dome uniforms
+    if (this.skyMat) {
+      (this.skyMat.uniforms.uHorizonColor.value as THREE.Color).copy(_colorA);
+      const topCol = this.skyMat.uniforms.uTopColor.value as THREE.Color;
+      topCol.setHex(0x2f5e8f);
+      if (this.duskMix > 0.01) {
+        topCol.lerp(_colorB.setHex(0x3a3254), this.duskMix * (1 - this.nightMix));
       }
-    }
+      topCol.lerp(_colorB.setHex(0x050b18), this.nightMix);
+      this.skyMat.uniforms.uNightMix.value = this.nightMix;
 
-    if (this.postfx) {
-      this.postfx.update({
-        night: n,
-        damage: this.damagePulse,
-        flash: this.screenFlash,
-        time: elapsed,
-        tilt: 0,
-      });
-    }
-  }
-
-  /** Idle breathing for the squad on the title screen. */
-  private animateIdleSquad(dt: number, elapsed: number): void {
-    for (const u of this.units) {
-      if (!u.unlocked || !u.handles.body) continue;
-      u.handles.body.position.y = Math.sin(elapsed * 1.6 + u.pos.x) * 0.006;
-    }
-    if (this.hqModel?.handles.radar) this.hqModel.handles.radar.rotation.y += dt * 1.4;
-  }
-
-  private showBanner(kicker: string, title: string, subtitle: string, tone: BannerEvent['tone'], duration = 2.8): void {
-    this.banner = { id: this.nextId++, kicker, title, subtitle, tone };
-    this.bannerTimer = duration;
-    this.emitHud(true);
-  }
-
-  /** Leave the body where it fell: tip it over, keep it a while, then sink it into the ground. */
-  private spawnCorpse(z: ZombieEntity): void {
-    const g = z.group;
-    z.hpBarGroup.visible = false;
-    g.rotation.x = -Math.PI / 2 + 0.15;
-    g.rotation.z = (Math.random() - 0.5) * 0.6;
-    g.position.y = 0.18 * z.baseScale;
-    if (z.handles.leftArm) z.handles.leftArm.rotation.x = -0.4;
-    if (z.handles.rightArm) z.handles.rightArm.rotation.x = 0.3;
-    g.traverse((o) => {
-      if (o instanceof THREE.Mesh) {
-        o.castShadow = false;
-        const m = o.material as THREE.MeshStandardMaterial;
-        if (m.emissive) m.emissiveIntensity = 0;
+      const sunCol = this.skyMat.uniforms.uSunColor.value as THREE.Color;
+      sunCol.setHex(0xfff1d6);
+      if (this.duskMix > 0.01) {
+        sunCol.lerp(_colorB.setHex(0xff8c4a), this.duskMix * (1 - this.nightMix));
       }
-    });
-    this.entityGroup.add(g);
-    this.corpses.push({ group: g, life: 18, sink: 0 });
-    if (this.corpses.length > 60) {
-      const old = this.corpses.shift()!;
-      this.entityGroup.remove(old.group);
+      sunCol.lerp(_colorB.setHex(0x88b4e6), this.nightMix);
     }
-  }
 
-  private updateCorpses(dt: number): void {
-    for (let i = this.corpses.length - 1; i >= 0; i--) {
-      const c = this.corpses[i];
-      c.life -= dt;
-      if (c.life < 3) c.group.position.y -= dt * 0.25;
-      if (c.life <= 0) {
-        this.entityGroup.remove(c.group);
-        this.corpses.splice(i, 1);
+    // Cloud tint matches time of day
+    if (this.cloudMesh) {
+      const cMat = this.cloudMesh.material as THREE.MeshStandardMaterial;
+      cMat.color.setHex(0xeaf0f6);
+      if (this.duskMix > 0.01) {
+        cMat.color.lerp(_colorB.setHex(0xd49678), this.duskMix * (1 - this.nightMix));
       }
+      cMat.color.lerp(_colorB.setHex(0x273549), this.nightMix);
     }
-  }
 
-  private registerKill(z: ZombieEntity, unit?: UnitEntity): void {
-    this.combo += 1;
-    this.comboTimer = COMBO_WINDOW;
-    if (this.combo > this.bestCombo) this.bestCombo = this.combo;
-    // Combo bonus supplies every 5 chained kills
-    if (this.combo % 5 === 0) {
-      const bonus = Math.min(40, this.combo);
-      this.supplies += bonus;
-      this.pushRadio('Ops Command', `${this.combo}-kill streak! +${bonus} Supplies bonus.`, 'success');
-      this.audio.playPickup();
+    // Sun -> Warm Sunset -> Crisp Moonlight
+    _colorA.setHex(0xffecd2);
+    if (this.duskMix > 0.01) {
+      _colorB.setHex(0xff9452);
+      _colorA.lerp(_colorB, this.duskMix * (1 - this.nightMix));
     }
-    if (unit) this.awardXp(unit, z.type === ZombieType.PACK_ALPHA ? 10 : z.type === ZombieType.BREACHER ? 3 : 1);
-  }
+    _colorB.setHex(0x7ca2d4);
+    this.sunLight.color.copy(_colorA.lerp(_colorB, this.nightMix));
+    this.sunLight.intensity =
+      THREE.MathUtils.lerp(1.95, 0.82, this.nightMix) + this.lightningFlash * 2.1;
 
-  private awardXp(u: UnitEntity, amount: number): void {
-    if (u.rank >= RANK_XP.length) return;
-    u.xp += amount;
-    const need = RANK_XP[u.rank];
-    if (u.xp >= need) {
-      u.rank += 1;
-      u.damage = Math.round(u.baseDamage * (1 + (u.rank - 1) * 0.14));
-      u.maxHp = Math.round(u.maxHp * 1.08);
-      u.hp = u.maxHp;
-      this.fx.ring(u.pos.x, u.pos.z, 0xe8c66a, 2.5, 0.6);
-      this.audio.playPickup();
-      this.pushRadio(u.callsign, `Promoted to Rank ${u.rank}! Damage +${(u.rank - 1) * 14}%.`, 'success');
-    }
+    this.hemiLight.intensity =
+      THREE.MathUtils.lerp(0.85, 0.44, this.nightMix) + this.lightningFlash * 0.75;
+    this.rimLight.intensity = THREE.MathUtils.lerp(0.45, 0.78, this.nightMix);
   }
 
   private spawnZombie(type: ZombieType): void {
-    // Multi-vector spawns: North Highway (45%), West/East Treelines (30%), South Beach Surf (25%)
     const roll = Math.random();
     let sx = 0;
-    let sz = SPAWN_NORTH_Z;
+    let sz = -36;
     if (roll < 0.45) {
-      sx = (Math.random() - 0.5) * 40;
-      sz = SPAWN_NORTH_Z - Math.random() * 15;
+      sx = (Math.random() - 0.5) * 14;
+      sz = -34 - Math.random() * 6;
     } else if (roll < 0.6) {
-      sx = -SPAWN_SIDE_X - Math.random() * 12;
-      sz = (Math.random() - 0.5) * 60;
+      sx = -34 - Math.random() * 5;
+      sz = (Math.random() - 0.5) * 18;
     } else if (roll < 0.75) {
-      sx = SPAWN_SIDE_X + Math.random() * 12;
-      sz = (Math.random() - 0.5) * 60;
+      sx = 34 + Math.random() * 5;
+      sz = (Math.random() - 0.5) * 18;
     } else {
-      // Amphibious surf assault from the southern beach
-      sx = (Math.random() - 0.5) * 80;
-      sz = SHORE_Z + 4 + Math.random() * 5;
+      sx = (Math.random() - 0.5) * 26;
+      sz = 27 + Math.random() * 4;
     }
 
-    const diff = this.theater.difficultyScale * (1 + (this.day - 1) * 0.22);
+    const diff = this.theater.difficultyScale * (1 + (this.day - 1) * 0.21);
     let hp = 68;
     let speed = 3.2;
     let damage = 14;
@@ -1993,47 +2295,46 @@ export class ApocalypseEngine {
       damage = 16;
       attackRange = 12.0;
     } else if (type === ZombieType.BREACHER) {
-      hp = 290;
+      hp = 295;
       speed = 2.2;
       damage = 42;
       attackRange = 2.1;
     } else if (type === ZombieType.PACK_ALPHA) {
-      hp = 780;
+      hp = 820;
       speed = 2.85;
       damage = 64;
       attackRange = 2.5;
+      this.audio.setMusicMood('boss');
+      this.pushRadio(
+        'Sgt. Kova',
+        'kova',
+        'alert',
+        'PACK ALPHA sighted on thermal! Illuminate it and pour on everything!',
+        'warning'
+      );
     }
 
-    speed *= 1.5;
     const built = buildZombieModel(type, this.textures);
-    const fromSurf = sz > SHORE_Z - 2;
-    built.group.position.set(sx, fromSurf ? -0.6 : -1.6, sz);
+    built.group.position.set(sx, 0, sz);
 
-    // Rounded pill health bar (hidden until first hit)
-    const hpBarGroup = new THREE.Group();
-    hpBarGroup.position.set(0, 2.35, 0);
-    hpBarGroup.visible = false;
     const barBg = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.2, 0.2),
-      new THREE.MeshBasicMaterial({ color: 0x1b1020, depthWrite: false, transparent: true, opacity: 0.85 })
+      new THREE.PlaneGeometry(1.15, 0.15),
+      new THREE.MeshBasicMaterial({ color: 0x111827, side: THREE.DoubleSide })
     );
+    barBg.position.set(0, 2.32, 0);
     const barFill = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.08, 0.11),
+      new THREE.PlaneGeometry(1.08, 0.1),
       new THREE.MeshBasicMaterial({
-        color: type === ZombieType.PACK_ALPHA ? new THREE.Color(2.2, 0.2, 0.6) : new THREE.Color(1.6, 0.25, 0.2),
-        depthWrite: false,
-        transparent: true,
+        color: type === ZombieType.PACK_ALPHA ? 0xf43f5e : 0xef4444,
+        side: THREE.DoubleSide,
       })
     );
-    barFill.geometry.translate(0.54, 0, 0);
-    barFill.position.set(-0.54, 0, 0.01);
-    hpBarGroup.add(barBg, barFill);
-    hpBarGroup.renderOrder = 15;
-    built.group.add(hpBarGroup);
+    barFill.position.set(0, 2.32, 0.01);
+    built.group.add(barBg, barFill);
 
     this.entityGroup.add(built.group);
     const scaledHp = Math.round(hp * diff);
-    const z: ZombieEntity = {
+    this.zombies.push({
       id: `z_${this.nextId++}`,
       type,
       hp: scaledHp,
@@ -2044,36 +2345,16 @@ export class ApocalypseEngine {
       attackCooldown: 0,
       windupTimer: 0,
       pos: new THREE.Vector3(sx, 0, sz),
-      yaw: Math.atan2(-sx, -sz),
+      yaw: 0,
       stridePhase: Math.random() * Math.PI * 2,
       hitFlash: 0,
       slowTimer: 0,
       litTimer: 0,
+      spawnAnim: 1.0,
       group: built.group,
       handles: built.handles,
       hpBarFill: barFill,
-      hpBarGroup,
-      baseScale: built.group.scale.x,
-      squash: 0,
-      knockback: new THREE.Vector3(),
-      emergeTimer: fromSurf ? 0.6 : 0.9,
-    };
-    this.zombies.push(z);
-
-    // Dirt eruption / splash as it emerges
-    if (fromSurf) {
-      this.fx.waterSplash(sx, sz);
-    } else {
-      this.fx.debrisBurst(sx, 0.2, sz, 0x6b4f35, 6, 4, 0.2);
-      this.fx.smokePuff(sx, 0.4, sz, 0x9a8466, 1.4, 1);
-    }
-
-    if (type === ZombieType.PACK_ALPHA) {
-      this.bossRef = z;
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.8);
-      this.audio.playPhaseKlaxon(true);
-      this.showBanner('Boss Incoming', 'PACK ALPHA', 'Focus fire! Call in the carrier.', 'boss', 3.2);
-    }
+    });
   }
 
   private updateUnits(dt: number, elapsed: number): void {
@@ -2090,31 +2371,36 @@ export class ApocalypseEngine {
           u.pos.copy(u.homePos);
           u.group.position.copy(u.pos);
           u.group.visible = true;
-          this.spawnBurst(u.pos.x, 1.0, u.pos.z, 0x4ade80, 10, 4);
-          this.pushRadio('Field Med', `${u.callsign} back in the fight!`, 'success');
+          this.spawnBurst(u.pos.x, 1.0, u.pos.z, 0x4ade80, 12, 4.5);
+          this.spawnPopup(u.pos.x, 2.2, u.pos.z, 'DEPLOYED!', 'heal');
+          this.pushRadio(u.callsign, u.portrait, 'victory', 'Back on my feet and ready!', 'success');
         }
         continue;
       }
 
       if (u.fireCooldown > 0) u.fireCooldown -= dt;
       if (u.abilityCooldown > 0) u.abilityCooldown = Math.max(0, u.abilityCooldown - dt);
-      if (u.dashCooldown > 0) u.dashCooldown = Math.max(0, u.dashCooldown - dt);
-      if (u.recoil > 0) u.recoil = Math.max(0, u.recoil - dt * 8);
 
-      // Med tent passive healing
-      if (hasMedTent && u.hp < u.maxHp) {
-        u.hp = Math.min(u.maxHp, u.hp + dt * 6);
+      // Spring barrel recoil recovery
+      if (u.recoil > 0) {
+        u.recoil = Math.max(0, u.recoil - dt * 5.2);
+        if (u.handles.recoilGroup) {
+          u.handles.recoilGroup.position.z = -u.recoil * 0.42;
+        }
       }
 
-      // Helicopter rotor spin & hover bob
+      if (hasMedTent && u.hp < u.maxHp) {
+        u.hp = Math.min(u.maxHp, u.hp + dt * 6.5);
+      }
+
       if (u.role === UnitRole.GUNSHIP) {
-        if (u.handles.rotorMain) u.handles.rotorMain.rotation.y += dt * 24;
-        if (u.handles.rotorTail) u.handles.rotorTail.rotation.x += dt * 32;
+        if (u.handles.rotorMain) u.handles.rotorMain.rotation.y += dt * 26;
+        if (u.handles.rotorTail) u.handles.rotorTail.rotation.x += dt * 34;
         u.pos.y = 6.6 + Math.sin(elapsed * 3.2) * 0.28;
       }
       if (u.role === UnitRole.PATROL_BOAT) {
-        u.pos.y = 0.05 + Math.sin(elapsed * 2.6 + u.pos.x * 0.2) * 0.14;
-        if (u.handles.radar) u.handles.radar.rotation.y += dt * 3.0;
+        u.pos.y = 0.08 + Math.sin(elapsed * 2.6 + u.pos.x * 0.2) * 0.16;
+        if (u.handles.radar) u.handles.radar.rotation.y += dt * 3.2;
       }
 
       const isDirectControlled =
@@ -2123,7 +2409,8 @@ export class ApocalypseEngine {
       let moving = false;
 
       if (isDirectControlled) {
-        // Direct WASD movement relative to camera yaw
+        // Direct control responds briskly even in Tactical Slow-Mo!
+        const moveDt = Math.max(dt, dt / Math.max(0.45, this.timeScale));
         let ix = 0;
         let iz = 0;
         if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) iz -= 1;
@@ -2131,55 +2418,50 @@ export class ApocalypseEngine {
         if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) ix -= 1;
         if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) ix += 1;
 
-        if (u.dashTimer > 0) {
-          // Dodge roll / boost: fast burst along the dash direction
-          u.dashTimer -= dt;
-          moving = true;
-          u.pos.addScaledVector(u.dashDir, u.moveSpeed * 3.4 * dt);
-          if (Math.random() < 0.5) this.fx.smokePuff(u.pos.x, 0.2, u.pos.z, 0x9a8f7a, 0.6, 0.4);
-        } else if (ix !== 0 || iz !== 0) {
+        if (ix !== 0 || iz !== 0) {
           moving = true;
           const len = Math.hypot(ix, iz);
           ix /= len;
           iz /= len;
-          const cos = Math.cos(this.camYaw);
-          const sin = Math.sin(this.camYaw);
+          const activeYaw = this.camCtrl.getActiveYaw(true);
+          const cos = Math.cos(activeYaw);
+          const sin = Math.sin(activeYaw);
           const wx = ix * cos + iz * sin;
           const wz = -ix * sin + iz * cos;
-          u.pos.x += wx * u.moveSpeed * dt;
-          u.pos.z += wz * u.moveSpeed * dt;
-          u.dashDir.set(wx, 0, wz);
+          u.pos.x += wx * u.moveSpeed * moveDt;
+          u.pos.z += wz * u.moveSpeed * moveDt;
           u.waypoint = null;
         }
 
-        // Clamp bounds per unit domain
         if (u.role === UnitRole.PATROL_BOAT) {
-          u.pos.x = THREE.MathUtils.clamp(u.pos.x, LAND_MIN_X, LAND_MAX_X);
-          u.pos.z = THREE.MathUtils.clamp(u.pos.z, SEA_MIN_Z, SEA_MAX_Z);
+          u.pos.x = THREE.MathUtils.clamp(u.pos.x, -36, 36);
+          u.pos.z = THREE.MathUtils.clamp(u.pos.z, 29, 41);
         } else if (u.role === UnitRole.GUNSHIP) {
-          u.pos.x = THREE.MathUtils.clamp(u.pos.x, LAND_MIN_X, LAND_MAX_X);
-          u.pos.z = THREE.MathUtils.clamp(u.pos.z, LAND_MIN_Z, SEA_MAX_Z);
+          u.pos.x = THREE.MathUtils.clamp(u.pos.x, -36, 36);
+          u.pos.z = THREE.MathUtils.clamp(u.pos.z, -32, 34);
         } else {
-          u.pos.x = THREE.MathUtils.clamp(u.pos.x, LAND_MIN_X, LAND_MAX_X);
-          u.pos.z = THREE.MathUtils.clamp(u.pos.z, LAND_MIN_Z, LAND_MAX_Z);
+          u.pos.x = THREE.MathUtils.clamp(u.pos.x, -32, 32);
+          u.pos.z = THREE.MathUtils.clamp(u.pos.z, -30, 24);
         }
 
-        // Aim toward mouseWorld
+        // Keep aim reticle locked under cursor every frame even while moving or orbiting camera
+        if (this.hasPointerPos) {
+          this.refreshMouseWorldFromNdc();
+        }
+
         const dx = this.mouseWorld.x - u.pos.x;
         const dz = this.mouseWorld.z - u.pos.z;
         const aimYaw = Math.atan2(dx, dz);
-        u.yaw = this.dampAngle(u.yaw, aimYaw, 14, dt);
+        u.yaw = this.dampAngle(u.yaw, aimYaw, 18, moveDt);
 
         this.directReticleMesh.visible = true;
         this.directReticleMesh.position.set(this.mouseWorld.x, 0.18, this.mouseWorld.z);
-        this.directReticleMesh.rotation.z = elapsed * 2.4;
+        this.directReticleMesh.rotation.z = elapsed * 2.6;
 
-        // Manual Fire (Left Mouse Hold)
-        if (this.mouseDownLeft && u.fireCooldown <= 0) {
+        if (this.mouseDownLeft && !this.leftAltOrbit && u.fireCooldown <= 0) {
           this.fireUnitWeapon(u, this.mouseWorld, true);
         }
       } else {
-        // AI / RTS Waypoint Movement
         if (u.waypoint) {
           _v1.set(u.waypoint.x - u.pos.x, 0, u.waypoint.z - u.pos.z);
           const dist = _v1.length();
@@ -2194,7 +2476,6 @@ export class ApocalypseEngine {
           }
         }
 
-        // Auto-target nearest zombie within range
         const target = this.findNearestZombie(u.pos, u.range);
         if (target) {
           const aimYaw = Math.atan2(target.pos.x - u.pos.x, target.pos.z - u.pos.z);
@@ -2214,7 +2495,6 @@ export class ApocalypseEngine {
         }
       }
 
-      // Sync visual transform & walk stride
       u.group.position.copy(u.pos);
       if (u.handles.turret && isDirectControlled) {
         if (moving) {
@@ -2226,44 +2506,18 @@ export class ApocalypseEngine {
       }
 
       if (!u.isVehicle && u.handles.leftLeg && u.handles.rightLeg) {
-        const body = u.handles.body;
-        if (u.dashTimer > 0 && body) {
-          // Combat sprint burst: low forward lean
-          body.rotation.x = 0.35;
-          body.position.y = -0.08;
-          u.handles.leftLeg.rotation.x = Math.sin(u.stridePhase += dt * 22) * 0.9;
-          u.handles.rightLeg.rotation.x = -Math.sin(u.stridePhase) * 0.9;
-        } else if (moving) {
-          u.stridePhase += dt * 11;
-          u.handles.leftLeg.rotation.x = Math.sin(u.stridePhase) * 0.6;
-          u.handles.rightLeg.rotation.x = -Math.sin(u.stridePhase) * 0.6;
-          if (body) {
-            const step = Math.abs(Math.sin(u.stridePhase));
-            body.position.y = step * 0.04;
-            body.scale.set(1, 1, 1);
-            body.rotation.x = 0.1;
-            body.rotation.z = Math.sin(u.stridePhase) * 0.025;
-          }
+        if (moving) {
+          u.stridePhase += dt * 13.5;
+          u.handles.leftLeg.rotation.x = Math.sin(u.stridePhase) * 0.58;
+          u.handles.rightLeg.rotation.x = -Math.sin(u.stridePhase) * 0.58;
+          u.group.position.y = Math.abs(Math.sin(u.stridePhase)) * 0.1;
         } else {
           u.handles.leftLeg.rotation.x *= 0.85;
           u.handles.rightLeg.rotation.x *= 0.85;
-          if (body) {
-            const breathe = Math.sin(elapsed * 1.6 + u.homePos.x);
-            body.position.y = breathe * 0.006;
-            body.scale.set(1, 1 + breathe * 0.006, 1);
-            body.rotation.x *= 0.8;
-            body.rotation.z *= 0.8;
-          }
+          u.group.position.y = 0;
         }
-        if (body && u.recoil > 0) body.position.z = -u.recoil * 0.04;
-        else if (body) body.position.z = 0;
-      } else if (u.isVehicle && u.handles.turret) {
-        const t = u.handles.turret;
-        if (t.userData.baseZ === undefined) t.userData.baseZ = t.position.z;
-        t.position.z = t.userData.baseZ - u.recoil * 0.25;
       }
 
-      // Selection ring
       u.selectionRing.visible = this.selectedUnitId === u.id;
       u.selectionRing.position.set(u.pos.x, 0.12, u.pos.z);
     }
@@ -2271,9 +2525,8 @@ export class ApocalypseEngine {
 
   private fireUnitWeapon(u: UnitEntity, targetPos: THREE.Vector3, isManual: boolean): void {
     u.fireCooldown = 1 / u.fireRate;
-    u.recoil = 1;
-    this.projectileOwnerUnit = u;
-    const dmg = Math.round(u.damage * (isManual ? 1.25 : 1.0));
+    u.recoil = u.role === UnitRole.IFV_TANK ? 0.95 : u.role === UnitRole.BREACHER ? 0.65 : 0.35;
+    const dmg = Math.round(u.damage * (isManual ? 1.28 : 1.0));
 
     let mx = u.pos.x;
     let my = u.pos.y + 1.0;
@@ -2283,6 +2536,10 @@ export class ApocalypseEngine {
       mx = _v2.x;
       my = _v2.y;
       mz = _v2.z;
+    }
+
+    if (isManual || u.isVehicle) {
+      this.flashMuzzleLight(mx, my, mz, 0xfef08a, u.isVehicle ? 5 : 3);
     }
 
     if (u.role === UnitRole.BREACHER) {
@@ -2296,7 +2553,7 @@ export class ApocalypseEngine {
           0.9,
           targetPos.z + (Math.random() - 0.5) * 0.8,
           36,
-          Math.round(dmg * 0.55),
+          Math.round(dmg * 0.56),
           0,
           false,
           0
@@ -2304,12 +2561,14 @@ export class ApocalypseEngine {
       }
     } else if (u.role === UnitRole.IFV_TANK) {
       this.audio.playGunshot('cannon');
-      this.fireProjectile(mx, my, mz, targetPos.x, 0.8, targetPos.z, 40, dmg, 2.2, false, 0);
+      this.fireProjectile(mx, my, mz, targetPos.x, 0.8, targetPos.z, 40, dmg, 2.3, false, 0);
     } else {
       const style =
         u.role === UnitRole.MARKSMAN
           ? 'sniper'
-          : u.role === UnitRole.ENGINEER || u.role === UnitRole.GUNSHIP || u.role === UnitRole.PATROL_BOAT
+          : u.role === UnitRole.ENGINEER ||
+            u.role === UnitRole.GUNSHIP ||
+            u.role === UnitRole.PATROL_BOAT
           ? 'hmg'
           : 'rifle';
       this.audio.playGunshot(style);
@@ -2328,13 +2587,7 @@ export class ApocalypseEngine {
       );
     }
 
-    this.projectileOwnerUnit = null;
-    const heavy = u.role === UnitRole.IFV_TANK || u.role === UnitRole.BREACHER;
-    this.fx.muzzleFlash(mx, my, mz, 0xffe08a, heavy ? 1.6 : 1);
-    if (heavy || Math.random() < 0.35) {
-      this.flashes.flash(mx, my + 0.3, mz, 0xffb85c, heavy ? 30 : 14, heavy ? 12 : 8, 0.08);
-    }
-    if (isManual && heavy) this.shakeIntensity = Math.max(this.shakeIntensity, 0.12);
+    this.spawnBurst(mx, my, mz, 0xfef08a, 2, 3.4);
   }
 
   private updateStructures(dt: number, elapsed: number): void {
@@ -2342,20 +2595,35 @@ export class ApocalypseEngine {
       const spec = STRUCTURE_CATALOG[s.type];
       if (s.fireCooldown > 0) s.fireCooldown -= dt;
 
-      if (s.handles.radar) {
-        s.handles.radar.rotation.y += dt * 1.8;
+      // Nintendo elastic squash-and-stretch build pop!
+      if (s.spawnAnim > 0) {
+        s.spawnAnim = Math.max(0, s.spawnAnim - dt * 3.4);
+        const w = Math.sin(s.spawnAnim * Math.PI * 2.5) * s.spawnAnim * 0.24;
+        s.group.scale.set(1 + w, 1 - w * 1.15, 1 + w);
+      } else {
+        s.group.scale.set(1, 1, 1);
       }
 
-      // Ammo Depot auto-repairs nearby structures during day/night
+      // Spring barrel recoil recovery
+      if (s.recoil > 0) {
+        s.recoil = Math.max(0, s.recoil - dt * 6.0);
+        if (s.handles.recoilGroup) {
+          s.handles.recoilGroup.position.z = -s.recoil * 0.36;
+        }
+      }
+
+      if (s.handles.radar) {
+        s.handles.radar.rotation.y += dt * 1.9;
+      }
+
       if (s.type === StructureType.AMMO_DEPOT) {
         for (const other of this.structures) {
           if (other.hp < other.maxHp && other.group.position.distanceTo(s.group.position) <= spec.range) {
-            other.hp = Math.min(other.maxHp, other.hp + dt * 4.5 * s.level);
+            other.hp = Math.min(other.maxHp, other.hp + dt * 4.8 * s.level);
           }
         }
       }
 
-      // Searchlight sweeps and illuminates zombies (+30% damage debuff)
       if (s.type === StructureType.SEARCHLIGHT && s.handles.turret) {
         const nearest = this.findNearestZombie(s.group.position, spec.range);
         if (nearest) {
@@ -2369,22 +2637,20 @@ export class ApocalypseEngine {
         }
         if (s.handles.searchBeam) {
           const mat = s.handles.searchBeam.material as THREE.MeshBasicMaterial;
-          mat.opacity = THREE.MathUtils.lerp(0.05, 0.24, this.nightMix);
+          mat.opacity = THREE.MathUtils.lerp(0.06, 0.26, this.nightMix);
         }
-        // Tag zombies within range
         for (const z of this.zombies) {
           if (z.pos.distanceTo(s.group.position) <= spec.range) {
-            z.litTimer = 1.2;
+            z.litTimer = 1.25;
           }
         }
         continue;
       }
 
-      // Razor wire slows and damages zombies crossing its tile
       if (s.type === StructureType.RAZOR_WIRE) {
         for (const z of this.zombies) {
           if (z.pos.distanceTo(s.group.position) <= spec.range) {
-            z.slowTimer = 0.6;
+            z.slowTimer = 0.65;
             if (s.fireCooldown <= 0) {
               this.damageZombie(z, spec.damage * (1 + (s.level - 1) * 0.45), s);
             }
@@ -2394,7 +2660,6 @@ export class ApocalypseEngine {
         continue;
       }
 
-      // HMG Bunker & Mortar Pit
       if (s.type === StructureType.HMG_BUNKER || s.type === StructureType.MORTAR_PIT) {
         const range = spec.range * (1 + (s.level - 1) * 0.12);
         const target = this.findNearestZombie(s.group.position, range);
@@ -2404,12 +2669,13 @@ export class ApocalypseEngine {
             target.pos.z - s.group.position.z
           );
           if (s.handles.turret) {
-            s.handles.turret.rotation.y = this.dampAngle(s.handles.turret.rotation.y, aimYaw, 9, dt);
+            s.handles.turret.rotation.y = this.dampAngle(s.handles.turret.rotation.y, aimYaw, 9.5, dt);
           }
           if (s.fireCooldown <= 0) {
             const rate = spec.fireRate * (1 + (s.level - 1) * 0.22);
             s.fireCooldown = 1 / rate;
-            const dmg = Math.round(spec.damage * (1 + (s.level - 1) * 0.4));
+            s.recoil = s.type === StructureType.MORTAR_PIT ? 1.0 : 0.48;
+            const dmg = Math.round(spec.damage * (1 + (s.level - 1) * 0.42));
 
             let mx = s.group.position.x;
             let my = 1.8;
@@ -2424,16 +2690,27 @@ export class ApocalypseEngine {
             if (s.type === StructureType.HMG_BUNKER) {
               this.audio.playGunshot('hmg');
               this.fireProjectile(mx, my, mz, target.pos.x, 0.9, target.pos.z, 44, dmg, 0, false, 0, s);
-              this.fx.muzzleFlash(mx, my, mz, 0xffe08a, 1.1);
-              if (Math.random() < 0.4) this.flashes.flash(mx, my + 0.4, mz, 0xffb85c, 16, 9, 0.07);
+              this.spawnBurst(mx, my, mz, 0xfef08a, 2, 3.2);
             } else {
               this.audio.playGunshot('mortar');
-              this.fireProjectile(mx, my, mz, target.pos.x, 0.3, target.pos.z, 19, dmg, 4.6, false, 16, s);
-              this.fx.muzzleFlash(mx, my, mz, 0xffc27a, 1.6);
-              for (let k = 0; k < 4; k++) this.fx.smokePuff(mx, my, mz, 0xd4d4d8, 1.1, 2.5);
+              this.flashMuzzleLight(mx, my, mz, 0xff9f1c, 5);
+              this.fireProjectile(mx, my, mz, target.pos.x, 0.3, target.pos.z, 19.5, dmg, 4.7, false, 16, s);
+              this.spawnBurst(mx, my, mz, 0xe2e8f0, 6, 4.5);
             }
           }
         }
+      }
+    }
+  }
+
+  private updateBarrels(dt: number): void {
+    for (const b of this.barrels) {
+      if (b.spawnAnim > 0) {
+        b.spawnAnim = Math.max(0, b.spawnAnim - dt * 3.5);
+        const w = Math.sin(b.spawnAnim * Math.PI * 2.5) * b.spawnAnim * 0.22;
+        b.group.scale.set(1 + w, 1 - w, 1 + w);
+      } else {
+        b.group.scale.set(1, 1, 1);
       }
     }
   }
@@ -2445,10 +2722,9 @@ export class ApocalypseEngine {
       if (z.slowTimer > 0) z.slowTimer -= dt;
       if (z.litTimer > 0) z.litTimer -= dt;
 
-      // Hit flash visual recovery
       if (z.hitFlash > 0) {
         z.hitFlash -= dt;
-        const emissiveVal = z.hitFlash > 0 ? 0.55 : 0;
+        const emissiveVal = z.hitFlash > 0 ? 0.65 : 0;
         z.handles.hitMeshes.forEach((m) => {
           const mat = m.material as THREE.MeshStandardMaterial;
           if (mat && mat.emissive && mat.emissiveIntensity < 1.2) {
@@ -2458,38 +2734,14 @@ export class ApocalypseEngine {
         });
       }
 
-      // Health bar billboards toward camera (counter the group's yaw)
-      if (z.hpBarGroup.visible) {
-        z.group.getWorldQuaternion(_q1).invert();
-        z.hpBarGroup.quaternion.copy(_q1).multiply(this.camera.quaternion);
-        const ratio = Math.max(0.01, z.hp / z.maxHp);
-        z.hpBarFill.scale.x = THREE.MathUtils.damp(z.hpBarFill.scale.x, ratio, 14, dt);
-      }
+      z.hpBarFill.parent?.children.forEach((c) => {
+        if (c === z.hpBarFill || (c instanceof THREE.Mesh && c.position.y > 2.15)) {
+          c.quaternion.copy(this.camera.quaternion);
+        }
+      });
+      const ratio = Math.max(0.01, z.hp / z.maxHp);
+      z.hpBarFill.scale.x = ratio;
 
-      // Rising out of the ground / wading out of the surf
-      if (z.emergeTimer > 0) {
-        z.emergeTimer -= dt;
-        const t = 1 - Math.max(0, z.emergeTimer) / 0.9;
-        z.group.position.set(z.pos.x, THREE.MathUtils.lerp(z.group.position.y, 0, 1 - Math.exp(-8 * dt)), z.pos.z);
-        z.group.rotation.y = z.yaw;
-        if (z.handles.leftArm) z.handles.leftArm.rotation.x = -1.2 * (1 - t);
-        if (z.handles.rightArm) z.handles.rightArm.rotation.x = -1.4 * (1 - t);
-        continue;
-      }
-
-      // Knockback impulse decays quickly
-      if (z.knockback.lengthSq() > 0.0001) {
-        z.pos.addScaledVector(z.knockback, dt * 6);
-        z.knockback.multiplyScalar(Math.exp(-10 * dt));
-      }
-      // Hit squash spring
-      if (z.squash > 0) z.squash = Math.max(0, z.squash - dt * 6);
-      if (z.handles.body) {
-        const sq = Math.sin(z.squash * Math.PI) * 0.05;
-        z.handles.body.scale.set(1 + sq, 1 - sq, 1 + sq);
-      }
-
-      // Pick nearest target: nearby blocking structure, nearby alive ground unit, or Command HQ (0,0)
       let targetX = 0;
       let targetZ = 0;
       let targetKind: 'hq' | 'structure' | 'unit' = 'hq';
@@ -2527,11 +2779,10 @@ export class ApocalypseEngine {
       z.yaw = this.dampAngle(z.yaw, Math.atan2(dx, dz), 10, dt);
 
       if (effectiveDist <= z.attackRange) {
-        // Attack windup telegraph + strike
         if (z.attackCooldown <= 0) {
           z.windupTimer += dt;
           if (z.handles.leftArm && z.handles.rightArm) {
-            const lift = Math.sin(z.windupTimer * 12) * 0.8;
+            const lift = Math.sin(z.windupTimer * 12) * 0.85;
             z.handles.leftArm.rotation.x = -lift;
             z.handles.rightArm.rotation.x = -lift;
           }
@@ -2556,24 +2807,14 @@ export class ApocalypseEngine {
         }
         z.stridePhase += dt * spd * 3.1;
         if (z.handles.leftLeg && z.handles.rightLeg) {
-          z.handles.leftLeg.rotation.x = Math.sin(z.stridePhase) * 0.6;
-          z.handles.rightLeg.rotation.x = -Math.sin(z.stridePhase) * 0.6;
+          z.handles.leftLeg.rotation.x = Math.sin(z.stridePhase) * 0.62;
+          z.handles.rightLeg.rotation.x = -Math.sin(z.stridePhase) * 0.62;
         }
-        // Lurching gait: hop, side-to-side wobble, flailing reaching arms
-        z.group.position.y = Math.abs(Math.sin(z.stridePhase)) * 0.04;
-        if (z.handles.body) z.handles.body.rotation.z = Math.sin(z.stridePhase) * 0.07;
-        if (z.handles.leftArm && z.handles.rightArm) {
-          z.handles.leftArm.rotation.x = -0.15 + Math.sin(z.stridePhase * 0.5 + 1) * 0.25;
-          z.handles.rightArm.rotation.x = -0.25 + Math.sin(z.stridePhase * 0.5) * 0.25;
-        }
-        if (z.handles.head) z.handles.head.rotation.x = Math.sin(z.stridePhase * 0.5) * 0.12;
+        z.group.position.y = Math.abs(Math.sin(z.stridePhase)) * 0.14;
       }
-      if (z.handles.sac) z.handles.sac.scale.setScalar(1 + Math.sin(elapsed * 6 + z.stridePhase) * 0.08);
 
-      // Pack Alpha boss aura pulses lightly
       if (z.type === ZombieType.PACK_ALPHA) {
-        z.group.scale.setScalar(z.baseScale + Math.sin(elapsed * 4) * 0.04);
-        if (Math.random() < 0.3) this.fx.trail(z.pos.x + (Math.random() - 0.5) * 2, 0.3, z.pos.z + (Math.random() - 0.5) * 2, 0xff2a6d, 0.5);
+        z.group.scale.setScalar(1.95 + Math.sin(elapsed * 4.2) * 0.05);
       }
 
       z.group.position.x = z.pos.x;
@@ -2590,15 +2831,10 @@ export class ApocalypseEngine {
     tx: number,
     tz: number
   ): void {
-    if (kind === 'unit' && unit && unit.dashTimer > 0) {
-      
-      return;
-    }
-    this.fx.dustHit(tx, 1.0, tz);
+    this.spawnBurst(tx, 1.0, tz, 0xef4444, 5, 3.2);
     if (kind === 'hq') {
       this.hqHp = Math.max(0, this.hqHp - dmg);
-      this.shakeIntensity = Math.max(this.shakeIntensity, 0.35);
-      this.damagePulse = Math.min(1, this.damagePulse + 0.35);
+      this.camCtrl.addShake(0.35);
       if (this.hqHp <= 0) {
         this.triggerGameOver();
       }
@@ -2606,8 +2842,8 @@ export class ApocalypseEngine {
       structure.hp -= dmg;
       if (structure.hp <= 0) {
         this.audio.playExplosion('small');
-        this.fx.explosion(structure.group.position.x, structure.group.position.z, 3.5);
-        this.fx.debrisBurst(structure.group.position.x, 1, structure.group.position.z, 0xc9b38a, 10, 7, 0.32);
+        this.spawnBurst(structure.group.position.x, 1.0, structure.group.position.z, 0xf97316, 15, 5.8);
+        this.spawnShockwave(structure.group.position.x, structure.group.position.z, 3.2, 0xef4444);
         this.entityGroup.remove(structure.group);
         const idx = this.structures.indexOf(structure);
         if (idx !== -1) this.structures.splice(idx, 1);
@@ -2615,11 +2851,7 @@ export class ApocalypseEngine {
       }
     } else if (kind === 'unit' && unit && unit.alive) {
       unit.hp -= dmg;
-      if (this.cameraMode === CameraControlMode.DIRECT && this.selectedUnitId === unit.id) {
-        this.damagePulse = Math.min(1, this.damagePulse + 0.3);
-      }
       if (unit.hp <= 0) {
-        this.fx.bloodHit(unit.pos.x, 1.0, unit.pos.z, 1.6);
         unit.alive = false;
         unit.hp = 0;
         unit.respawnTimer = 14;
@@ -2628,26 +2860,48 @@ export class ApocalypseEngine {
           this.cameraMode = CameraControlMode.TACTICAL;
           this.directReticleMesh.visible = false;
         }
-        this.pushRadio('Field Med', `${unit.callsign} downed! Respawning at Med Station.`, 'warning');
+        this.pushRadio(
+          'Field Med',
+          'ops',
+          'alert',
+          `${unit.callsign} downed! Patching up at Med Station.`,
+          'warning'
+        );
       }
     }
   }
 
   private triggerGameOver(): void {
     if (this.screen === GameScreen.GAME_OVER) return;
+    this.slowMoActive = false;
+    this.timeScale = 1.0;
+    this.audio.setSlowMoFilter(false);
+    this.audio.setMusicMood('silent');
     this.screen = GameScreen.GAME_OVER;
     this.audio.playExplosion('heavy');
-    this.shakeIntensity = 1.2;
-    this.fx.explosion(0, 0, 9);
-    this.fx.explosion(2, -1, 6);
-    this.screenFlash = 0.6;
-    this.banner = null;
+    this.camCtrl.addShake(1.15);
+    this.spawnBurst(0, 2.2, 0, 0xf97316, 38, 9.5);
+    this.spawnShockwave(0, 0, 10, 0xef4444);
+
+    const grade = computeMissionGrade({
+      hqHp: 0,
+      hqMaxHp: this.hqMaxHp,
+      cratesCollected: this.cratesCollected,
+      cratesSpawned: this.cratesSpawned,
+      peakCombo: this.peakCombo,
+      barrelKills: this.barrelKills,
+      victory: false,
+    });
+    this.lastGrade = grade;
+
     this.callbacks.onRunEnded({
       victory: false,
       theaterId: this.theaterId,
       dayReached: this.day,
       kills: this.kills,
+      peakCombo: this.peakCombo,
       warBondsEarned: this.warBondsEarned,
+      grade,
     });
     this.emitHud(true);
   }
@@ -2670,7 +2924,7 @@ export class ApocalypseEngine {
     const dy = ty - sy;
     const dz = tz - sz;
     const horizDist = Math.hypot(dx, dz);
-    const flightTime = Math.max(0.15, horizDist / speed);
+    const flightTime = Math.max(0.14, horizDist / speed);
 
     const vx = dx / flightTime;
     const vz = dz / flightTime;
@@ -2685,7 +2939,7 @@ export class ApocalypseEngine {
     mesh.lookAt(tx, ty, tz);
     this.fxGroup.add(mesh);
 
-    const p: ProjectileEntity & { owner?: StructureEntity } = {
+    this.projectiles.push({
       pos: new THREE.Vector3(sx, sy, sz),
       vel: new THREE.Vector3(vx, vy, vz),
       fromEnemy,
@@ -2695,54 +2949,56 @@ export class ApocalypseEngine {
       life: flightTime + 0.45,
       mesh,
       owner: ownerStructure,
-      ownerUnit: this.projectileOwnerUnit ?? undefined,
-      trailHex: fromEnemy ? 0x9bff3d : isHeavy ? 0xff9a3c : undefined,
-    };
-    if (isHeavy || fromEnemy) mesh.scale.setScalar(1.25);
-    this.projectiles.push(p);
+    });
   }
 
   private updateProjectiles(dt: number): void {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const p = this.projectiles[i] as ProjectileEntity & { owner?: StructureEntity };
+      const p = this.projectiles[i];
       p.life -= dt;
       p.vel.y -= p.gravity * dt;
       p.pos.addScaledVector(p.vel, dt);
       p.mesh.position.copy(p.pos);
-      if (p.splashRadius <= 0 && !p.fromEnemy) {
-        _v2.copy(p.pos).add(p.vel);
-        p.mesh.lookAt(_v2);
-      }
-      if (p.trailHex !== undefined) {
-        this.fx.trail(p.pos.x, p.pos.y, p.pos.z, p.trailHex, p.fromEnemy ? 0.5 : 0.6);
-        if (!p.fromEnemy && Math.random() < 0.3) this.fx.smokePuff(p.pos.x, p.pos.y, p.pos.z, 0xbfb8ae, 0.5, 0.3);
-      }
 
       let hit = false;
 
       if (!p.fromEnemy) {
         if (p.splashRadius <= 0) {
-          for (const z of this.zombies) {
-            if (Math.hypot(z.pos.x - p.pos.x, z.pos.z - p.pos.z) < (z.type === ZombieType.PACK_ALPHA ? 1.5 : 0.95)) {
-              _v1.copy(p.vel).setY(0).normalize();
-              this.damageZombie(z, p.damage, p.owner, p.ownerUnit, _v1);
+          // Check interactive explosive red barrels first!
+          for (const b of this.barrels) {
+            if (Math.hypot(b.pos.x - p.pos.x, b.pos.z - p.pos.z) < 1.15) {
+              b.hp -= p.damage;
+              this.spawnBurst(b.pos.x, 1.0, b.pos.z, 0xfacc15, 4, 3.5);
               hit = true;
+              if (b.hp <= 0) {
+                this.detonateBarrel(b);
+              }
               break;
+            }
+          }
+          if (!hit) {
+            for (const z of this.zombies) {
+              if (
+                Math.hypot(z.pos.x - p.pos.x, z.pos.z - p.pos.z) <
+                (z.type === ZombieType.PACK_ALPHA ? 1.65 : 1.0)
+              ) {
+                this.damageZombie(z, p.damage, p.owner);
+                hit = true;
+                break;
+              }
             }
           }
         }
         if (p.pos.y <= 0.18) {
           hit = true;
           if (p.splashRadius > 0) {
-            this.detonateSplash(p.pos.x, p.pos.z, p.splashRadius, p.damage, p.owner, p.ownerUnit);
+            this.detonateSplash(p.pos.x, p.pos.z, p.splashRadius, p.damage, p.owner);
           }
         }
       } else {
-        // Enemy acid glob
         if (p.pos.y <= 0.25) {
           hit = true;
-          this.fx.acidSplash(p.pos.x, p.pos.z);
-          // Damage nearby structures / units / HQ
+          this.spawnBurst(p.pos.x, 0.4, p.pos.z, 0xa3e635, 10, 4.2);
           if (Math.hypot(p.pos.x, p.pos.z) < 3.6) {
             this.applyEnemyMeleeDamage('hq', null, null, p.damage, 0, 0);
           } else {
@@ -2750,7 +3006,14 @@ export class ApocalypseEngine {
               (s) => Math.hypot(s.group.position.x - p.pos.x, s.group.position.z - p.pos.z) < 2.8
             );
             if (hitStruct) {
-              this.applyEnemyMeleeDamage('structure', hitStruct, null, p.damage, hitStruct.group.position.x, hitStruct.group.position.z);
+              this.applyEnemyMeleeDamage(
+                'structure',
+                hitStruct,
+                null,
+                p.damage,
+                hitStruct.group.position.x,
+                hitStruct.group.position.z
+              );
             }
           }
         }
@@ -2768,26 +3031,29 @@ export class ApocalypseEngine {
     z: number,
     radius: number,
     damage: number,
-    owner?: StructureEntity,
-    ownerUnit?: UnitEntity
+    owner?: StructureEntity
   ): void {
-    const heavy = radius >= 5.5;
+    const heavy = radius >= 5.2;
     this.audio.playExplosion(heavy ? 'heavy' : 'medium');
-    this.shakeIntensity = Math.max(this.shakeIntensity, heavy ? 0.8 : 0.32);
-    if (heavy) {
-      this.hitstopTimer = 0.05;
-      this.screenFlash = Math.max(this.screenFlash, 0.18);
-    }
-    this.fx.explosion(x, z, radius);
-    this.flashes.flash(x, 2.2, z, 0xff9a3c, heavy ? 120 : 60, radius * 3.2, heavy ? 0.45 : 0.3);
+    this.camCtrl.addShake(heavy ? 0.78 : 0.34);
+    if (heavy) this.hitstopTimer = Math.max(this.hitstopTimer, 0.042);
+    this.flashMuzzleLight(x, 2.0, z, 0xff7b29, heavy ? 8 : 5);
+    this.spawnShockwave(x, z, radius, 0xf97316);
+    this.spawnBurst(x, 0.85, z, 0xf97316, heavy ? 28 : 15, heavy ? 9.8 : 6.4);
+    this.spawnBurst(x, 1.15, z, 0xfef08a, heavy ? 12 : 6, 5.2);
+
+    // Check if splash sets off any nearby fuel barrels!
+    const hitBarrels = this.barrels.filter(
+      (b) => Math.hypot(b.pos.x - x, b.pos.z - z) <= radius + 0.6
+    );
+    hitBarrels.forEach((b) => this.detonateBarrel(b));
 
     for (let i = this.zombies.length - 1; i >= 0; i--) {
       const zom = this.zombies[i];
       const d = Math.hypot(zom.pos.x - x, zom.pos.z - z);
       if (d <= radius) {
-        const falloff = 1 - (d / radius) * 0.45;
-        _v1.set(zom.pos.x - x, 0, zom.pos.z - z).normalize().multiplyScalar(2.2);
-        this.damageZombie(zom, damage * falloff, owner, ownerUnit, _v1);
+        const falloff = 1 - (d / radius) * 0.42;
+        this.damageZombie(zom, damage * falloff, owner, heavy);
       }
     }
   }
@@ -2796,21 +3062,23 @@ export class ApocalypseEngine {
     z: ZombieEntity,
     rawDmg: number,
     owner?: StructureEntity,
-    ownerUnit?: UnitEntity,
-    push?: THREE.Vector3
+    isHeavyBlast = false
   ): void {
-    if (!this.zombies.includes(z)) return;
-    const litMult = z.litTimer > 0 ? 1.3 : 1.0;
-    // Small crit chance for manual-era punchiness
-    const crit = Math.random() < 0.08;
-    const dmg = rawDmg * litMult * (crit ? 2 : 1);
-    z.hp -= dmg;
-    z.hitFlash = 0.1;
-    z.squash = 1;
-    z.hpBarGroup.visible = true;
-    if (push) z.knockback.addScaledVector(push, z.type === ZombieType.PACK_ALPHA ? 0.3 : z.type === ZombieType.BREACHER ? 0.6 : 1.6);
+    const isLitCrit = z.litTimer > 0;
+    const totalDmg = Math.round(rawDmg * (isLitCrit ? 1.35 : 1.0));
+    z.hp -= totalDmg;
+    z.hitFlash = 0.095;
 
-    this.fx.bloodHit(z.pos.x, 1.2 * z.baseScale, z.pos.z, crit ? 1.4 : 0.8);
+    // Floating damage popup (skip tiny tick noise to keep screen crisp)
+    if (totalDmg >= 16 || isLitCrit || isHeavyBlast) {
+      this.spawnPopup(
+        z.pos.x + (Math.random() - 0.5) * 0.7,
+        2.1,
+        z.pos.z,
+        isLitCrit ? `${totalDmg}!` : `${totalDmg}`,
+        isLitCrit ? 'crit' : isHeavyBlast ? 'blast' : 'hit'
+      );
+    }
 
     if (z.hp <= 0) {
       const idx = this.zombies.indexOf(z);
@@ -2820,37 +3088,51 @@ export class ApocalypseEngine {
       this.kills += 1;
       if (owner) owner.kills += 1;
 
+      // Update Combo Streak!
+      this.comboCount += 1;
+      this.comboTimer = 4.6;
+      if (this.comboCount > this.peakCombo) this.peakCombo = this.comboCount;
+      if (this.comboCount >= 5 && this.comboCount % 5 === 0) {
+        this.audio.playComboChime(this.comboCount);
+        const streakBonus = Math.min(45, 10 + this.comboCount);
+        this.supplies += streakBonus;
+        this.spawnPopup(z.pos.x, 3.0, z.pos.z, `${this.comboCount}x STREAK +${streakBonus}S`, 'supply');
+      }
+
       const rewardSup =
         z.type === ZombieType.PACK_ALPHA
-          ? 70
+          ? 75
           : z.type === ZombieType.BREACHER
-          ? 24
+          ? 26
           : z.type === ZombieType.SPITTER
-          ? 14
-          : 9;
-      const rewardMun = z.type === ZombieType.PACK_ALPHA ? 35 : z.type === ZombieType.BREACHER ? 10 : 3;
+          ? 15
+          : 10;
+      const rewardMun =
+        z.type === ZombieType.PACK_ALPHA ? 40 : z.type === ZombieType.BREACHER ? 12 : 3;
       this.supplies += rewardSup;
       this.munitions += rewardMun;
 
-      // Cartoon poof + bouncing chunks in the zombie's colours + coin sparkle
-      const s = z.baseScale;
-      this.fx.deathBurst(z.pos.x, z.pos.z, s);
-      this.spawnCorpse(z);
-
-      if (z.type === ZombieType.SPITTER) {
-        this.fx.acidSplash(z.pos.x, z.pos.z);
-      }
       if (z.type === ZombieType.PACK_ALPHA) {
-        this.warBondsEarned += 25;
-        this.hitstopTimer = 0.12;
-        this.shakeIntensity = Math.max(this.shakeIntensity, 1.0);
-        this.screenFlash = 0.35;
+        this.warBondsEarned += 30;
+        this.hitstopTimer = 0.065;
+        this.camCtrl.addShake(0.85);
         this.audio.playExplosion('heavy');
-        this.fx.explosion(z.pos.x, z.pos.z, 7);
-        if (this.bossRef === z) this.bossRef = null;
-        this.showBanner('Boss Down', 'ALPHA ELIMINATED', '+25 War Bonds · +70 Supplies', 'victory', 2.6);
+        this.spawnShockwave(z.pos.x, z.pos.z, 7.5, 0xf43f5e);
+        this.spawnPopup(z.pos.x, 3.6, z.pos.z, 'ALPHA DOWN! +30 BONDS', 'crit');
+        this.pushRadio(
+          'Pvt. Reyes',
+          'reyes',
+          'victory',
+          'Pack Alpha neutralized! Outstanding combined-arms fire!',
+          'success'
+        );
+        // Revert music back to night theme if no more bosses remain
+        if (!this.zombies.some((other) => other.type === ZombieType.PACK_ALPHA)) {
+          this.audio.setMusicMood('night');
+        }
       }
-      this.registerKill(z, ownerUnit);
+
+      this.spawnBurst(z.pos.x, 0.9, z.pos.z, 0x84cc16, 9, 4.8);
     }
   }
 
@@ -2861,34 +3143,36 @@ export class ApocalypseEngine {
       const act = this.activeSupports[i];
       const spec = FIRE_SUPPORT_CATALOG[act.type];
 
-      if (act.jetGroup) {
-        // Swoop strike jet swiftly across target zone
-        const dir = _v3.set(104, 0, -72).normalize();
-        act.jetGroup.position.addScaledVector(dir, dt * 62);
-        _v2.set(0, 0, -3.2).applyQuaternion(act.jetGroup.quaternion).add(act.jetGroup.position);
-        this.fx.trail(_v2.x, _v2.y, _v2.z, 0xff9a3c, 1.1);
-        this.fx.smokePuff(_v2.x, _v2.y, _v2.z, 0xe8eef5, 0.9, 0);
+      if (act.jetGroup && act.jetDir) {
+        act.jetGroup.position.addScaledVector(act.jetDir, dt * 66);
+        if (Math.random() < 0.65) {
+          this.spawnBurst(
+            act.jetGroup.position.x,
+            act.jetGroup.position.y,
+            act.jetGroup.position.z,
+            0xf97316,
+            1,
+            2.2
+          );
+        }
       }
 
       act.timer -= dt;
-      act.ringMesh.rotation.z += dt * 2;
-      (act.ringMesh.material as THREE.MeshBasicMaterial).opacity = act.impacted ? Math.max(0, 0.7 + act.timer * 0.5) : 0.5 + Math.sin(this.elapsed * 18) * 0.3;
       if (!act.impacted && act.timer <= 0) {
         act.impacted = true;
         if (act.type === FireSupportType.AIR_STRIKE) {
           for (let b = 0; b < 3; b++) {
-            const ox = (b - 1) * 3.2;
+            const ox = (b - 1) * 3.3;
             const oz = (b - 1) * -2.2;
-            this.detonateSplash(act.target.x + ox, act.target.z + oz, spec.radius * 0.68, spec.damage * dmgMult);
+            this.detonateSplash(act.target.x + ox, act.target.z + oz, spec.radius * 0.7, spec.damage * dmgMult);
           }
         } else if (act.type === FireSupportType.NAPALM_RUN) {
-          this.detonateSplash(act.target.x, act.target.z, spec.radius, spec.damage * 0.75 * dmgMult);
-          act.napalmDuration = 5.5;
+          this.detonateSplash(act.target.x, act.target.z, spec.radius, spec.damage * 0.78 * dmgMult);
+          act.napalmDuration = 5.6;
           act.napalmTick = 0;
         }
       }
 
-      // Lingering Napalm burn
       if (act.napalmDuration && act.napalmDuration > 0) {
         act.napalmDuration -= dt;
         act.napalmTick = (act.napalmTick || 0) - dt;
@@ -2896,23 +3180,17 @@ export class ApocalypseEngine {
           act.napalmTick = 0.35;
           const rx = act.target.x + (Math.random() - 0.5) * spec.radius * 1.2;
           const rz = act.target.z + (Math.random() - 0.5) * spec.radius * 1.2;
-          for (let f = 0; f < 6; f++) {
-            const fx = act.target.x + (Math.random() - 0.5) * spec.radius * 1.4;
-            const fz = act.target.z + (Math.random() - 0.5) * spec.radius * 1.4;
-            this.fx.trail(fx, 0.4 + Math.random() * 0.8, fz, Math.random() < 0.5 ? 0xff7a1a : 0xffc23a, 1.4);
-          }
-          this.fx.smokePuff(rx, 1.2, rz, 0x3d3638, 1.8, 2.2);
-          this.flashes.flash(act.target.x, 1.5, act.target.z, 0xff7a1a, 25, spec.radius * 2.5, 0.4);
+          this.spawnBurst(rx, 0.5, rz, 0xf97316, 6, 3.5);
           for (let zi = this.zombies.length - 1; zi >= 0; zi--) {
             const z = this.zombies[zi];
             if (Math.hypot(z.pos.x - act.target.x, z.pos.z - act.target.z) <= spec.radius) {
-              this.damageZombie(z, 34 * dmgMult);
+              this.damageZombie(z, 36 * dmgMult);
             }
           }
         }
       }
 
-      if (act.impacted && (!act.napalmDuration || act.napalmDuration <= 0) && act.timer < -1.4) {
+      if (act.impacted && (!act.napalmDuration || act.napalmDuration <= 0) && act.timer < -1.5) {
         this.fxGroup.remove(act.ringMesh);
         if (act.jetGroup) this.fxGroup.remove(act.jetGroup);
         this.activeSupports.splice(i, 1);
@@ -2923,32 +3201,119 @@ export class ApocalypseEngine {
   private updateCrates(dt: number, elapsed: number): void {
     for (let i = this.crates.length - 1; i >= 0; i--) {
       const c = this.crates[i];
-      c.group.rotation.y = elapsed * 0.9 + c.bobPhase;
-      c.group.position.y = 0.08 + Math.sin(elapsed * 2.8 + c.bobPhase) * 0.14;
-      if (Math.random() < dt * 6) {
-        this.fx.flare(c.pos.x, c.pos.z);
+      if (c.spawnAnim > 0) {
+        c.spawnAnim = Math.max(0, c.spawnAnim - dt * 3.0);
+        const w = Math.sin(c.spawnAnim * Math.PI * 2.5) * c.spawnAnim * 0.25;
+        c.group.scale.set(1 + w, 1 - w, 1 + w);
+      } else {
+        c.group.scale.set(1, 1, 1);
       }
 
-      // Any unlocked alive unit picking up crate
+      c.group.rotation.y = elapsed * 1.0 + c.bobPhase;
+      c.group.position.y = 0.08 + Math.sin(elapsed * 2.9 + c.bobPhase) * 0.16;
+
       const collector = this.units.find(
-        (u) => u.unlocked && u.alive && Math.hypot(u.pos.x - c.pos.x, u.pos.z - c.pos.z) < 2.6
+        (u) => u.unlocked && u.alive && Math.hypot(u.pos.x - c.pos.x, u.pos.z - c.pos.z) < 2.7
       );
       if (collector) {
         this.entityGroup.remove(c.group);
         this.crates.splice(i, 1);
-        this.supplies += 50;
-        this.munitions += 22;
-        this.warBondsEarned += 12;
+        this.cratesCollected += 1;
+        this.supplies += 55;
+        this.munitions += 24;
+        this.warBondsEarned += 14;
         this.audio.playPickup();
-        this.fx.sparks(c.pos.x, 1.0, c.pos.z, 0xffd9a0, 12, 4);
-        this.popups.spawn(c.pos.x, 2.6, c.pos.z, '+50 SUP', '#f2e2b8', 0.8);
-        this.popups.spawn(c.pos.x + 0.8, 1.9, c.pos.z, '+22 MUN', '#bcd6e6', 0.6);
+        this.spawnBurst(c.pos.x, 1.0, c.pos.z, 0xfacc15, 16, 6.0);
+        this.spawnShockwave(c.pos.x, c.pos.z, 2.8, 0xfacc15);
+        this.spawnPopup(c.pos.x, 2.4, c.pos.z, '+55 SUP · +24 MUN', 'supply');
         this.pushRadio(
           collector.callsign,
-          'Supply drop secured! +50 Supplies · +22 Munitions · +12 Bonds.',
+          collector.portrait,
+          'victory',
+          'Supply crate secured! +55 Supplies · +24 Munitions · +14 Bonds.',
           'success'
         );
         this.emitHud(true);
+      }
+    }
+  }
+
+  // ==================== VFX & POPUPS ====================
+
+  private flashMuzzleLight(x: number, y: number, z: number, hex: number, intensity: number): void {
+    this.muzzleLight.position.set(x, y, z);
+    this.muzzleLight.color.setHex(hex);
+    this.muzzleLight.intensity = intensity;
+    this.muzzleLightTimer = 0.12;
+  }
+
+  private spawnShockwave(x: number, z: number, maxRadius: number, hex: number): void {
+    if (this.shockwaves.length > 18) return;
+    const mat = new THREE.MeshBasicMaterial({
+      color: hex,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(this.shockwaveGeo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, 0.16, z);
+    mesh.scale.setScalar(0.3);
+    this.fxGroup.add(mesh);
+    this.shockwaves.push({ mesh, life: 0.38, maxLife: 0.38, maxRadius });
+  }
+
+  private updateShockwaves(dt: number): void {
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const s = this.shockwaves[i];
+      s.life -= dt;
+      const t = 1 - Math.max(0, s.life / s.maxLife);
+      const radius = 0.4 + t * s.maxRadius;
+      s.mesh.scale.setScalar(radius);
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.8;
+      if (s.life <= 0) {
+        this.fxGroup.remove(s.mesh);
+        (s.mesh.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+      }
+    }
+  }
+
+  private spawnScorchDecal(x: number, z: number): void {
+    const decal = new THREE.Mesh(this.scorchGeo, this.scorchMat);
+    decal.rotation.x = -Math.PI / 2;
+    decal.position.set(x, 0.065, z);
+    this.fxGroup.add(decal);
+  }
+
+  private spawnPopup(
+    x: number,
+    y: number,
+    z: number,
+    text: string,
+    tone: FloatingPopupHud['tone']
+  ): void {
+    if (this.floatingPopups.length >= 22) {
+      this.floatingPopups.shift();
+    }
+    this.floatingPopups.push({
+      id: this.nextId++,
+      pos: new THREE.Vector3(x, y, z),
+      text,
+      tone,
+      life: tone === 'hit' ? 0.65 : 1.05,
+      maxLife: tone === 'hit' ? 0.65 : 1.05,
+    });
+  }
+
+  private updateFloatingPopups(dt: number): void {
+    for (let i = this.floatingPopups.length - 1; i >= 0; i--) {
+      const fp = this.floatingPopups[i];
+      fp.life -= dt;
+      fp.pos.y += dt * 1.9;
+      if (fp.life <= 0) {
+        this.floatingPopups.splice(i, 1);
       }
     }
   }
@@ -2961,8 +3326,23 @@ export class ApocalypseEngine {
     count: number,
     speed: number
   ): void {
-    this.fx.sparks(x, y, z, hex, Math.ceil(count * 1.3), speed);
-    if (count >= 8) this.fx.debrisBurst(x, y, z, hex, Math.ceil(count / 3), speed * 0.8, 0.18);
+    if (this.particles.length > 200) return;
+    const mat = new THREE.MeshBasicMaterial({ color: hex });
+    for (let i = 0; i < count; i++) {
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      mesh.position.set(x, y, z);
+      const a = Math.random() * Math.PI * 2;
+      const v = (0.35 + Math.random() * 0.75) * speed;
+      this.fxGroup.add(mesh);
+      this.particles.push({
+        pos: new THREE.Vector3(x, y, z),
+        vel: new THREE.Vector3(Math.cos(a) * v, 1.6 + Math.random() * speed * 0.6, Math.sin(a) * v),
+        life: 0.28 + Math.random() * 0.36,
+        maxLife: 0.62,
+        gravity: 14,
+        mesh,
+      });
+    }
   }
 
   private updateParticles(dt: number): void {
@@ -2982,77 +3362,34 @@ export class ApocalypseEngine {
   }
 
   private updateCamera(dt: number): void {
-    if (this.shakeIntensity > 0) {
-      this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 2.4);
-    }
+    const isDirect = this.cameraMode === CameraControlMode.DIRECT;
 
-    if (this.cameraMode === CameraControlMode.DIRECT) {
+    // Q / E rotate smoothly in BOTH Tactical and Direct Control modes
+    if (this.keys.has('KeyQ')) this.camCtrl.rotateYawByKeyboard(-1, dt, isDirect);
+    if (this.keys.has('KeyE')) this.camCtrl.rotateYawByKeyboard(1, dt, isDirect);
+
+    if (isDirect) {
       const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
       if (u) {
-        const backDist = u.role === UnitRole.GUNSHIP ? 14 : u.isVehicle ? 11.5 : 8.2;
-        const height = u.role === UnitRole.GUNSHIP ? 13.5 : u.isVehicle ? 7.5 : 5.8;
-        const desiredPos = _v1.set(
-          u.pos.x + Math.sin(this.camYaw) * backDist,
-          height,
-          u.pos.z + Math.cos(this.camYaw) * backDist
-        );
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredPos.x, 7.5, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredPos.y, 7.5, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredPos.z, 7.5, dt);
-
-        if (this.shakeIntensity > 0) {
-          this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
-          this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
-        }
-        this.camera.lookAt(u.pos.x, u.pos.y + 1.1, u.pos.z);
+        this.camCtrl.update(this.camera, dt, true, {
+          position: u.pos,
+          isVehicle: u.isVehicle,
+          isGunship: u.role === UnitRole.GUNSHIP,
+          aimWorld: this.mouseWorld,
+        });
         return;
       }
     }
 
-    // Tactical Operations View WASD panning + Q/E rotation
-    this.camDistance = THREE.MathUtils.damp(this.camDistance, this.camDistanceTarget, 9, dt);
-    // Pitch flattens slightly as you zoom in for a closer diorama angle
-    this.camPitch = THREE.MathUtils.lerp(0.5, 1.0, THREE.MathUtils.clamp((this.camDistance - 12) / 110, 0, 1));
-    const panSpeed = this.camDistance * 0.85;
     let px = 0;
     let pz = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) pz -= 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) pz += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) px -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) px += 1;
-    if (this.keys.has('KeyQ')) this.camYaw -= dt * 1.4;
-    if (this.keys.has('KeyE')) this.camYaw += dt * 1.4;
+    this.camCtrl.panByAxis(px, pz, dt);
 
-    if (px !== 0 || pz !== 0) {
-      const cos = Math.cos(this.camYaw);
-      const sin = Math.sin(this.camYaw);
-      this.camFocus.x = THREE.MathUtils.clamp(
-        this.camFocus.x + (px * cos + pz * sin) * panSpeed * dt,
-        CAM_MIN_X,
-        CAM_MAX_X
-      );
-      this.camFocus.z = THREE.MathUtils.clamp(
-        this.camFocus.z + (-px * sin + pz * cos) * panSpeed * dt,
-        CAM_MIN_Z,
-        CAM_MAX_Z
-      );
-    }
-
-    const horiz = Math.cos(this.camPitch) * this.camDistance;
-    const vert = Math.sin(this.camPitch) * this.camDistance;
-    const targetX = this.camFocus.x + Math.sin(this.camYaw) * horiz;
-    const targetY = vert;
-    const targetZ = this.camFocus.z + Math.cos(this.camYaw) * horiz;
-
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 8, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetY, 8, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetZ, 8, dt);
-
-    if (this.shakeIntensity > 0) {
-      this.camera.position.x += (Math.random() - 0.5) * this.shakeIntensity;
-      this.camera.position.y += (Math.random() - 0.5) * this.shakeIntensity;
-    }
-    this.camera.lookAt(this.camFocus.x, 0.5, this.camFocus.z);
+    this.camCtrl.update(this.camera, dt, false, null);
   }
 
   // ==================== INPUT & RAYCASTING ====================
@@ -3062,6 +3399,7 @@ export class ApocalypseEngine {
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
     dom.addEventListener('dblclick', this.onDoubleClick);
     dom.addEventListener('wheel', this.onWheel, { passive: false });
     dom.addEventListener('contextmenu', this.onContextMenu);
@@ -3071,6 +3409,31 @@ export class ApocalypseEngine {
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('resize', this.onResize);
+  }
+
+  private setCanvasCursor(cursor: string): void {
+    if (this.currentCursor === cursor) return;
+    this.currentCursor = cursor;
+    this.renderer.domElement.style.cursor = cursor;
+  }
+
+  private resetPointerState(): void {
+    this.mouseDownLeft = false;
+    this.mouseDownMiddle = false;
+    this.mouseDownRight = false;
+    this.leftDragging = false;
+    this.leftAltOrbit = false;
+    this.rightDragging = false;
+    this.leftDragDist = 0;
+    this.rightDragDist = 0;
+    if (this.activeDragPointerId !== null) {
+      try {
+        this.renderer.domElement.releasePointerCapture(this.activeDragPointerId);
+      } catch {
+        // Ignore if capture was already released
+      }
+      this.activeDragPointerId = null;
+    }
   }
 
   private onContextMenu = (e: Event): void => {
@@ -3083,8 +3446,8 @@ export class ApocalypseEngine {
 
   private onWindowBlur = (): void => {
     this.keys.clear();
-    this.mouseDownLeft = false;
-    this.mouseDownRight = false;
+    this.resetPointerState();
+    this.setCanvasCursor('default');
   };
 
   private onResize = (): void => {
@@ -3094,37 +3457,128 @@ export class ApocalypseEngine {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    this.postfx?.setSize(width, height);
-    this.fx.setViewport(height * this.renderer.getPixelRatio(), this.camera.fov);
   };
 
   private updateMouseWorld(clientX: number, clientY: number): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this.mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this.mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.mouseNdc.x = ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
+    this.mouseNdc.y = -((clientY - rect.top) / Math.max(rect.height, 1)) * 2 + 1;
+    this.hasPointerPos = true;
+    this.refreshMouseWorldFromNdc();
+  }
+
+  private refreshMouseWorldFromNdc(): void {
     this.raycaster.setFromCamera(this.mouseNdc, this.camera);
     this.raycaster.ray.intersectPlane(_groundPlane, this.mouseWorld);
   }
 
-  private onPointerMove = (e: PointerEvent): void => {
-    if (this.screen !== GameScreen.PLAYING) return;
-
-    if (this.mouseDownRight && this.cameraMode === CameraControlMode.TACTICAL) {
-      const dx = e.clientX - this.lastPointerX;
-      this.camYaw -= dx * 0.006;
+  private updateHoverCursor(): void {
+    if (this.screen !== GameScreen.PLAYING) {
+      this.setCanvasCursor('default');
+      return;
     }
+    if (
+      this.leftDragging ||
+      this.rightDragging ||
+      this.mouseDownMiddle ||
+      this.leftAltOrbit
+    ) {
+      this.setCanvasCursor('grabbing');
+      return;
+    }
+    if (this.cameraMode === CameraControlMode.DIRECT || this.selectedFireSupport) {
+      this.setCanvasCursor('crosshair');
+      return;
+    }
+    if (this.selectedBuildType) {
+      this.setCanvasCursor('cell');
+      return;
+    }
+
+    const overBarrel = this.barrels.some(
+      (b) => Math.hypot(b.pos.x - this.mouseWorld.x, b.pos.z - this.mouseWorld.z) < 1.6
+    );
+    const overUnit = this.units.some(
+      (u) =>
+        u.unlocked &&
+        u.alive &&
+        Math.hypot(u.pos.x - this.mouseWorld.x, u.pos.z - this.mouseWorld.z) <
+          (u.isVehicle ? 2.6 : 1.55)
+    );
+    const overStruct = this.structures.some(
+      (s) =>
+        Math.hypot(s.group.position.x - this.mouseWorld.x, s.group.position.z - this.mouseWorld.z) <
+        2.0
+    );
+    this.setCanvasCursor(overBarrel || overUnit || overStruct ? 'pointer' : 'grab');
+  }
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.screen !== GameScreen.PLAYING) {
+      this.setCanvasCursor('default');
+      return;
+    }
+
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    const isDirect = this.cameraMode === CameraControlMode.DIRECT;
+    const DRAG_THRESHOLD = 6;
+
+    // 1. Middle-mouse drag: Pan in Tactical, Orbit in Direct Control
+    if (this.mouseDownMiddle) {
+      if (isDirect) {
+        this.camCtrl.orbitByPixels(dx, dy, true);
+      } else {
+        this.camCtrl.panByPixels(dx, dy, this.container.clientHeight, this.camera.fov);
+      }
+      this.setCanvasCursor('grabbing');
+    }
+
+    // 2. Right-mouse drag: Dual-axis Orbit (Yaw + Pitch) in BOTH Tactical & Direct (Shift+RMB pans in Tactical)
+    if (this.mouseDownRight) {
+      this.rightDragDist = Math.hypot(e.clientX - this.rightDownX, e.clientY - this.rightDownY);
+      if (this.rightDragDist >= DRAG_THRESHOLD) {
+        this.rightDragging = true;
+      }
+      if (this.rightDragging) {
+        if (e.shiftKey && !isDirect) {
+          this.camCtrl.panByPixels(dx, dy, this.container.clientHeight, this.camera.fov);
+        } else {
+          this.camCtrl.orbitByPixels(dx, dy, isDirect);
+        }
+        this.setCanvasCursor('grabbing');
+      }
+    }
+
+    // 3. Left-mouse drag: 1:1 terrain pan in Tactical (when no build/strike tool), or Alt+LMB orbit
+    if (this.mouseDownLeft) {
+      if (this.leftAltOrbit) {
+        this.camCtrl.orbitByPixels(dx, dy, isDirect);
+        this.setCanvasCursor('grabbing');
+      } else if (!isDirect && !this.selectedBuildType && !this.selectedFireSupport) {
+        this.leftDragDist = Math.hypot(e.clientX - this.leftDownX, e.clientY - this.leftDownY);
+        if (this.leftDragDist >= DRAG_THRESHOLD) {
+          this.leftDragging = true;
+        }
+        if (this.leftDragging) {
+          this.camCtrl.panByPixels(dx, dy, this.container.clientHeight, this.camera.fov);
+          this.setCanvasCursor('grabbing');
+        }
+      }
+    }
 
     const now = performance.now();
-    if (now - this.lastRaycastMs < 24) return;
+    if (now - this.lastRaycastMs < 16) return;
     this.lastRaycastMs = now;
 
     this.updateMouseWorld(e.clientX, e.clientY);
+    this.updateHoverCursor();
 
-    // Build mode hover preview
-    if (this.selectedBuildType && this.cameraMode === CameraControlMode.TACTICAL) {
+    if (this.selectedBuildType && !isDirect) {
       const cell = this.worldToGrid(this.mouseWorld.x, this.mouseWorld.z);
-      this.hoverCell = cell;
       if (cell) {
         const { x, z } = this.gridToWorld(cell.gx, cell.gz);
         const valid = this.canPlaceAt(cell.gx, cell.gz);
@@ -3164,22 +3618,44 @@ export class ApocalypseEngine {
     if (this.screen !== GameScreen.PLAYING) return;
     this.updateMouseWorld(e.clientX, e.clientY);
     this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    try {
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+      this.activeDragPointerId = e.pointerId;
+    } catch {
+      // Ignore synthetic events
+    }
+
+    if (e.button === 1) {
+      e.preventDefault();
+      this.mouseDownMiddle = true;
+      this.setCanvasCursor('grabbing');
+      return;
+    }
 
     if (e.button === 0) {
       this.mouseDownLeft = true;
+      this.leftDownX = e.clientX;
+      this.leftDownY = e.clientY;
+      this.leftDragDist = 0;
+      this.leftDragging = false;
+      this.leftAltOrbit = e.altKey;
 
-      if (this.cameraMode === CameraControlMode.DIRECT) {
-        return; // Firing handled continuously in updateUnits
+      if (this.leftAltOrbit) {
+        this.setCanvasCursor('grabbing');
+        return;
       }
 
-      // 1. Fire Support Targeting
+      if (this.cameraMode === CameraControlMode.DIRECT) return;
+
+      // Placement & fire support respond immediately on press
       if (this.selectedFireSupport) {
         this.triggerFireSupport(this.selectedFireSupport, this.mouseWorld);
         this.rangeCircleMesh.visible = false;
         return;
       }
 
-      // 2. Build Placement
       if (this.selectedBuildType) {
         const cell = this.worldToGrid(this.mouseWorld.x, this.mouseWorld.z);
         if (cell) {
@@ -3187,85 +3663,162 @@ export class ApocalypseEngine {
         }
         return;
       }
-
-      // 3. Click to select Unit
-      const clickedUnit = this.units.find(
-        (u) => u.unlocked && u.alive && Math.hypot(u.pos.x - this.mouseWorld.x, u.pos.z - this.mouseWorld.z) < (u.isVehicle ? 2.6 : 1.5)
-      );
-      if (clickedUnit) {
-        this.selectUnit(clickedUnit.id, false);
-        return;
-      }
-
-      // 4. Click to select Structure (for Upgrade/Repair/Sell)
-      const clickedStruct = this.structures.find(
-        (s) => Math.hypot(s.group.position.x - this.mouseWorld.x, s.group.position.z - this.mouseWorld.z) < 2.0
-      );
-      if (clickedStruct) {
-        this.selectedStructureId = clickedStruct.id;
-        this.audio.playUiClick();
-        this.emitHud(true);
-        return;
-      }
-
-      if (this.selectedStructureId) {
-        this.selectedStructureId = null;
-        this.emitHud(true);
-      }
+      // Selection / barrel detonation is handled on pointerup if it was a click (not a terrain pan drag)
     } else if (e.button === 2) {
       this.mouseDownRight = true;
-
-      if (this.cameraMode === CameraControlMode.DIRECT) {
-        this.triggerDirectAbility();
-        return;
-      }
-
-      // Cancel active placement tool on right-click
-      if (this.selectedBuildType || this.selectedFireSupport) {
-        this.selectedBuildType = null;
-        this.selectedFireSupport = null;
-        this.gridOverlayGroup.visible = false;
-        this.hoverTileMesh.visible = false;
-        this.rangeCircleMesh.visible = false;
-        this.emitHud(true);
-        return;
-      }
-
-      // RTS Waypoint Order for Selected Unit!
-      const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
-      if (u) {
-        let tx = this.mouseWorld.x;
-        let tz = this.mouseWorld.z;
-        if (u.role === UnitRole.PATROL_BOAT) {
-          tx = THREE.MathUtils.clamp(tx, LAND_MIN_X, LAND_MAX_X);
-          tz = THREE.MathUtils.clamp(tz, SEA_MIN_Z, SEA_MAX_Z);
-        } else if (u.role === UnitRole.GUNSHIP) {
-          tx = THREE.MathUtils.clamp(tx, LAND_MIN_X, LAND_MAX_X);
-          tz = THREE.MathUtils.clamp(tz, LAND_MIN_Z, SEA_MAX_Z);
-        } else {
-          tx = THREE.MathUtils.clamp(tx, LAND_MIN_X, LAND_MAX_X);
-          tz = THREE.MathUtils.clamp(tz, LAND_MIN_Z, LAND_MAX_Z);
-        }
-        u.waypoint = new THREE.Vector3(tx, u.pos.y, tz);
-        this.waypointMesh.position.set(tx, 0.15, tz);
-        this.waypointMesh.scale.setScalar(1);
-        this.waypointMesh.visible = true;
-        this.waypointPulse = 0.8;
-        this.audio.playUiClick();
-      }
+      this.rightDownX = e.clientX;
+      this.rightDownY = e.clientY;
+      this.rightDragDist = 0;
+      this.rightDragging = false;
+      // Right-click orders / ability are deferred to pointerup so RMB drag cleanly orbits without moving units!
     }
   };
 
+  private handleTacticalLeftClick(): void {
+    // Click red fuel barrel in Tactical View to remotely detonate it!
+    const clickedBarrel = this.barrels.find(
+      (b) => Math.hypot(b.pos.x - this.mouseWorld.x, b.pos.z - this.mouseWorld.z) < 1.65
+    );
+    if (clickedBarrel) {
+      this.detonateBarrel(clickedBarrel);
+      return;
+    }
+
+    const clickedUnit = this.units.find(
+      (u) =>
+        u.unlocked &&
+        u.alive &&
+        Math.hypot(u.pos.x - this.mouseWorld.x, u.pos.z - this.mouseWorld.z) <
+          (u.isVehicle ? 2.6 : 1.55)
+    );
+    if (clickedUnit) {
+      this.selectUnit(clickedUnit.id, false);
+      return;
+    }
+
+    const clickedStruct = this.structures.find(
+      (s) =>
+        Math.hypot(s.group.position.x - this.mouseWorld.x, s.group.position.z - this.mouseWorld.z) <
+        2.0
+    );
+    if (clickedStruct) {
+      this.selectedStructureId = clickedStruct.id;
+      this.audio.playUiClick();
+      this.emitHud(true);
+      return;
+    }
+
+    if (this.selectedStructureId) {
+      this.selectedStructureId = null;
+      this.emitHud(true);
+    }
+  }
+
+  private handleRightClickAction(): void {
+    if (this.cameraMode === CameraControlMode.DIRECT) {
+      this.triggerDirectAbility();
+      return;
+    }
+
+    if (this.selectedBuildType || this.selectedFireSupport) {
+      this.selectedBuildType = null;
+      this.selectedFireSupport = null;
+      this.gridOverlayGroup.visible = false;
+      this.hoverTileMesh.visible = false;
+      this.rangeCircleMesh.visible = false;
+      this.emitHud(true);
+      return;
+    }
+
+    const u = this.units.find((x) => x.id === this.selectedUnitId && x.unlocked && x.alive);
+    if (u) {
+      let tx = this.mouseWorld.x;
+      let tz = this.mouseWorld.z;
+      if (u.role === UnitRole.PATROL_BOAT) {
+        tx = THREE.MathUtils.clamp(tx, -35, 35);
+        tz = THREE.MathUtils.clamp(tz, 29, 41);
+      } else {
+        tx = THREE.MathUtils.clamp(tx, -32, 32);
+        tz = THREE.MathUtils.clamp(tz, -30, 24);
+      }
+      u.waypoint = new THREE.Vector3(tx, u.pos.y, tz);
+      this.waypointMesh.position.set(tx, 0.15, tz);
+      this.waypointMesh.scale.setScalar(1);
+      this.waypointMesh.visible = true;
+      this.waypointPulse = 0.8;
+      this.audio.playUiClick();
+    }
+  }
+
   private onPointerUp = (e: PointerEvent): void => {
-    if (e.button === 0) this.mouseDownLeft = false;
-    if (e.button === 2) this.mouseDownRight = false;
+    if (this.activeDragPointerId === e.pointerId) {
+      try {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+      this.activeDragPointerId = null;
+    }
+
+    if (e.button === 1) {
+      this.mouseDownMiddle = false;
+      this.updateHoverCursor();
+      return;
+    }
+
+    if (e.button === 0) {
+      const wasClick =
+        this.mouseDownLeft &&
+        !this.leftDragging &&
+        !this.leftAltOrbit &&
+        this.screen === GameScreen.PLAYING &&
+        this.cameraMode === CameraControlMode.TACTICAL &&
+        !this.selectedBuildType &&
+        !this.selectedFireSupport;
+
+      this.mouseDownLeft = false;
+      this.leftDragging = false;
+      this.leftAltOrbit = false;
+
+      if (wasClick) {
+        this.updateMouseWorld(e.clientX, e.clientY);
+        this.handleTacticalLeftClick();
+      }
+      this.updateHoverCursor();
+      return;
+    }
+
+    if (e.button === 2) {
+      const wasClick =
+        this.mouseDownRight &&
+        !this.rightDragging &&
+        this.screen === GameScreen.PLAYING;
+
+      this.mouseDownRight = false;
+      this.rightDragging = false;
+
+      if (wasClick) {
+        this.updateMouseWorld(e.clientX, e.clientY);
+        this.handleRightClickAction();
+      }
+      this.updateHoverCursor();
+    }
+  };
+
+  private onPointerCancel = (): void => {
+    this.resetPointerState();
+    this.updateHoverCursor();
   };
 
   private onDoubleClick = (e: MouseEvent): void => {
     if (this.screen !== GameScreen.PLAYING) return;
     this.updateMouseWorld(e.clientX, e.clientY);
     const clickedUnit = this.units.find(
-      (u) => u.unlocked && u.alive && Math.hypot(u.pos.x - this.mouseWorld.x, u.pos.z - this.mouseWorld.z) < (u.isVehicle ? 2.8 : 1.7)
+      (u) =>
+        u.unlocked &&
+        u.alive &&
+        Math.hypot(u.pos.x - this.mouseWorld.x, u.pos.z - this.mouseWorld.z) <
+          (u.isVehicle ? 2.8 : 1.7)
     );
     if (clickedUnit) {
       this.selectUnit(clickedUnit.id, true);
@@ -3273,9 +3826,11 @@ export class ApocalypseEngine {
   };
 
   private onWheel = (e: WheelEvent): void => {
-    if (this.screen !== GameScreen.PLAYING || this.cameraMode !== CameraControlMode.TACTICAL) return;
+    if (this.screen !== GameScreen.PLAYING) return;
     e.preventDefault();
-    this.camDistanceTarget = THREE.MathUtils.clamp(this.camDistanceTarget * (1 + e.deltaY * 0.0012), 12, 140);
+    this.updateMouseWorld(e.clientX, e.clientY);
+    const isDirect = this.cameraMode === CameraControlMode.DIRECT;
+    this.camCtrl.zoomByWheel(e.deltaY, isDirect, isDirect ? null : this.mouseWorld);
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
@@ -3306,17 +3861,31 @@ export class ApocalypseEngine {
 
     if (this.screen !== GameScreen.PLAYING) return;
 
-    if (e.code === 'KeyV' || e.code === 'Tab') {
+    const isDirect = this.cameraMode === CameraControlMode.DIRECT;
+
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      if (!e.repeat) {
+        this.toggleSlowMo();
+      }
+    } else if (e.code === 'KeyV' || e.code === 'Tab') {
       e.preventDefault();
       this.toggleCameraMode();
-    } else if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && this.cameraMode === CameraControlMode.DIRECT) {
-      this.triggerDash();
+    } else if (e.code === 'KeyR' || e.code === 'Home') {
+      this.resetCamera();
+    } else if (e.code === 'KeyC') {
+      this.focusSelectedUnit();
+    } else if (e.code === 'Equal' || e.code === 'NumpadAdd') {
+      this.camCtrl.zoomStep(-1, isDirect);
+    } else if (e.code === 'Minus' || e.code === 'NumpadSubtract') {
+      this.camCtrl.zoomStep(1, isDirect);
     } else if (e.code === 'KeyH') {
       this.toggleControlsDocked();
     } else if (e.code === 'Space') {
       e.preventDefault();
-      if (this.cameraMode === CameraControlMode.DIRECT) {
+      if (isDirect) {
         this.triggerDirectAbility();
+      } else {
+        this.camCtrl.focusOnPoint(0, 0);
       }
     } else if (e.code === 'KeyF') {
       this.selectFireSupportTool(FireSupportType.AIR_STRIKE);
@@ -3328,7 +3897,7 @@ export class ApocalypseEngine {
       const digit = e.code.replace('Digit', '');
       const unit = this.units.find((u) => u.hotkey === digit && u.unlocked);
       if (unit) {
-        this.selectUnit(unit.id, this.cameraMode === CameraControlMode.DIRECT);
+        this.selectUnit(unit.id, isDirect);
       }
     }
   };
@@ -3337,7 +3906,7 @@ export class ApocalypseEngine {
     this.keys.delete(e.code);
   };
 
-  // ==================== HELPERS & SNAPSHOT ====================
+  // ==================== HELPERS & HUD SNAPSHOT ====================
 
   private findNearestZombie(origin: THREE.Vector3, maxRange: number): ZombieEntity | null {
     let best: ZombieEntity | null = null;
@@ -3358,38 +3927,82 @@ export class ApocalypseEngine {
     return current + diff * (1 - Math.exp(-lambda * dt));
   }
 
-  private pushRadio(speaker: string, message: string, tone: RadioAlert['tone']): void {
-    this.radioAlert = { id: this.nextId++, speaker, message, tone };
-    this.radioAlertTimer = 5.5;
+  private pushRadio(
+    speaker: string,
+    portrait: PortraitId,
+    mood: RadioAlert['mood'],
+    message: string,
+    tone: RadioAlert['tone']
+  ): void {
+    this.radioAlert = {
+      id: this.nextId++,
+      speaker,
+      portrait,
+      mood,
+      message,
+      tone,
+      talking: true,
+    };
+    this.radioAlertTimer = 5.6;
   }
 
   private clearDynamicEntities(): void {
     this.structures.forEach((s) => this.entityGroup.remove(s.group));
     this.zombies.forEach((z) => this.entityGroup.remove(z.group));
+    this.barrels.forEach((b) => this.entityGroup.remove(b.group));
     this.projectiles.forEach((p) => this.fxGroup.remove(p.mesh));
     this.particles.forEach((p) => this.fxGroup.remove(p.mesh));
+    this.shockwaves.forEach((s) => this.fxGroup.remove(s.mesh));
     this.crates.forEach((c) => this.entityGroup.remove(c.group));
     this.activeSupports.forEach((a) => {
       this.fxGroup.remove(a.ringMesh);
       if (a.jetGroup) this.fxGroup.remove(a.jetGroup);
     });
+    // Remove leftover scorch decals while keeping tactical helpers
+    for (let i = this.fxGroup.children.length - 1; i >= 0; i--) {
+      const child = this.fxGroup.children[i];
+      if (
+        child !== this.hoverTileMesh &&
+        child !== this.rangeCircleMesh &&
+        child !== this.directReticleMesh &&
+        child !== this.waypointMesh &&
+        !this.units.some((u) => u.selectionRing === child)
+      ) {
+        this.fxGroup.remove(child);
+      }
+    }
     this.structures = [];
     this.zombies = [];
+    this.barrels = [];
     this.projectiles = [];
     this.particles = [];
+    this.shockwaves = [];
     this.crates = [];
     this.activeSupports = [];
-    this.fx.clear();
-    this.popups.clear();
-    this.corpses.forEach((c) => this.entityGroup.remove(c.group));
-    this.corpses = [];
-    this.combo = 0;
-    this.comboTimer = 0;
-    this.bestCombo = 0;
-    this.banner = null;
-    this.bannerTimer = 0;
-    this.bossRef = null;
-    this.damagePulse = 0;
+    this.floatingPopups = [];
+  }
+
+  private projectFloatingPopups(): FloatingPopupHud[] {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    const out: FloatingPopupHud[] = [];
+    for (const fp of this.floatingPopups) {
+      _v1.copy(fp.pos).project(this.camera);
+      if (_v1.z > 1) continue;
+      const sx = ((_v1.x + 1) * 0.5) * width;
+      const sy = ((-_v1.y + 1) * 0.5) * height;
+      const progress = 1 - Math.max(0, fp.life / fp.maxLife);
+      out.push({
+        id: fp.id,
+        x: Math.round(sx),
+        y: Math.round(sy),
+        text: fp.text,
+        tone: fp.tone,
+        opacity: Math.max(0, Math.min(1, 1 - Math.pow(progress, 2.2))),
+        scale: progress < 0.2 ? 0.8 + progress * 2.0 : 1.0,
+      });
+    }
+    return out;
   }
 
   private emitHud(_force: boolean): void {
@@ -3427,6 +4040,7 @@ export class ApocalypseEngine {
       id: u.id,
       callsign: u.callsign,
       role: u.role,
+      portrait: u.portrait,
       hotkey: u.hotkey,
       hp: Math.ceil(u.hp),
       maxHp: u.maxHp,
@@ -3438,11 +4052,9 @@ export class ApocalypseEngine {
       abilityCooldown: Math.ceil(u.abilityCooldown),
       abilityMaxCooldown: u.abilityMaxCooldown,
       weaponLabel: u.weaponLabel,
-      rank: u.rank,
-      xp: u.xp,
-      xpNext: RANK_XP[Math.min(u.rank, RANK_XP.length - 1)],
-      dashCooldown: Math.max(0, u.dashCooldown),
     }));
+
+    const boss = this.zombies.find((z) => z.type === ZombieType.PACK_ALPHA) || null;
 
     this.callbacks.onHudUpdate({
       screen: this.screen,
@@ -3450,8 +4062,11 @@ export class ApocalypseEngine {
       day: this.day,
       totalNights: this.theater.totalNights,
       phase: this.phase,
+      weather: this.weather,
       phaseTimer: Math.max(0, Math.ceil(this.phaseTimer)),
       phaseDuration: DAY_DURATION,
+      slowMoActive: this.slowMoActive,
+      timeScale: this.timeScale,
       hqHp: Math.ceil(this.hqHp),
       hqMaxHp: this.hqMaxHp,
       supplies: Math.floor(this.supplies),
@@ -3460,7 +4075,16 @@ export class ApocalypseEngine {
       waveZombiesRemaining: this.zombies.length + this.waveQueue.length,
       waveZombiesTotal: this.waveTotal,
       kills: this.kills,
+      comboCount: this.comboCount,
+      comboTimer: this.comboTimer,
+      peakCombo: this.peakCombo,
       cratesRemaining: this.crates.length,
+      cratesCollected: this.cratesCollected,
+      barrelsRemaining: this.barrels.length,
+      bossActive: boss !== null,
+      bossName: 'Pack Alpha — Apex Breacher',
+      bossHp: boss ? Math.ceil(boss.hp) : 0,
+      bossMaxHp: boss ? boss.maxHp : 1,
       cameraMode: this.cameraMode,
       selectedUnitId: this.selectedUnitId,
       selectedBuildType: this.selectedBuildType,
@@ -3474,16 +4098,11 @@ export class ApocalypseEngine {
       units: unitSummaries,
       curriculum: getCurriculumForDay(this.day),
       radioAlert: this.radioAlert,
-      muted: this.audio.isMuted(),
+      floatingPopups: this.screen === GameScreen.PLAYING ? this.projectFloatingPopups() : [],
+      lastGrade: this.lastGrade,
+      musicMuted: this.audio.isMusicMuted(),
+      sfxMuted: this.audio.isSfxMuted(),
       controlsDocked: this.controlsDocked,
-      banner: this.banner,
-      boss:
-        this.bossRef && this.zombies.includes(this.bossRef)
-          ? { name: 'PACK ALPHA', hp: Math.max(0, Math.ceil(this.bossRef.hp)), maxHp: this.bossRef.maxHp }
-          : null,
-      combo: this.combo,
-      comboTimer: this.comboTimer,
-      bestCombo: this.bestCombo,
     });
   }
 
@@ -3491,11 +4110,13 @@ export class ApocalypseEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.audio.dispose();
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
     dom.removeEventListener('dblclick', this.onDoubleClick);
     dom.removeEventListener('wheel', this.onWheel);
     dom.removeEventListener('contextmenu', this.onContextMenu);
@@ -3510,10 +4131,18 @@ export class ApocalypseEngine {
     this.bulletGeo.dispose();
     this.shellGeo.dispose();
     this.particleGeo.dispose();
+    this.shockwaveGeo.dispose();
+    this.scorchGeo.dispose();
     this.playerBulletMat.dispose();
     this.heavyShellMat.dispose();
     this.acidGlobMat.dispose();
-    this.postfx?.dispose();
+    this.scorchMat.dispose();
+    if (this.skyDome) {
+      this.skyDome.geometry.dispose();
+    }
+    if (this.skyMat) {
+      this.skyMat.dispose();
+    }
     this.renderer.dispose();
   }
 }

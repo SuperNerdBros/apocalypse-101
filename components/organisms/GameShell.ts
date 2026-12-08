@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ApocalypseEngine } from '@/lib/game/engine';
 import {
   DEFAULT_META_STATE,
@@ -8,6 +8,7 @@ import {
   loadMetaState,
   META_UPGRADE_SPECS,
   MetaUpgradeKey,
+  pickBetterRank,
   saveMetaState,
 } from '@/lib/game/storage';
 import {
@@ -20,11 +21,11 @@ import {
   MetaUpgradesState,
   StructureType,
   TheaterId,
+  WeatherType,
 } from '@/lib/game/types';
 import { ArmoryModal } from '@/components/molecules/ArmoryModal';
 import { DockTab } from '@/components/molecules/BuildAndSupportDock';
 import { GameHud } from '@/components/organisms/GameHud';
-import { CombatOverlays } from '@/components/organisms/CombatOverlays';
 import { GameModalOverlay } from '@/components/organisms/GameModalOverlay';
 import { TitleOverlay } from '@/components/organisms/TitleOverlay';
 
@@ -34,17 +35,29 @@ const INITIAL_HUD: GameHudSnapshot = {
   day: 1,
   totalNights: 4,
   phase: DayPhase.DAY,
+  weather: WeatherType.CLEAR,
   phaseTimer: 48,
   phaseDuration: 48,
+  slowMoActive: false,
+  timeScale: 1.0,
   hqHp: 1000,
   hqMaxHp: 1000,
-  supplies: 240,
-  munitions: 80,
+  supplies: 260,
+  munitions: 90,
   warBondsEarned: 0,
   waveZombiesRemaining: 0,
   waveZombiesTotal: 0,
   kills: 0,
+  comboCount: 0,
+  comboTimer: 0,
+  peakCombo: 0,
   cratesRemaining: 0,
+  cratesCollected: 0,
+  barrelsRemaining: 0,
+  bossActive: false,
+  bossName: '',
+  bossHp: 0,
+  bossMaxHp: 1,
   cameraMode: CameraControlMode.TACTICAL,
   selectedUnitId: 'u_rifle',
   selectedBuildType: null,
@@ -58,13 +71,11 @@ const INITIAL_HUD: GameHudSnapshot = {
   units: [],
   curriculum: getCurriculumForDay(1),
   radioAlert: null,
-  muted: false,
+  floatingPopups: [],
+  lastGrade: null,
+  musicMuted: false,
+  sfxMuted: false,
   controlsDocked: true,
-  banner: null,
-  boss: null,
-  combo: 0,
-  comboTimer: 0,
-  bestCombo: 0,
 };
 
 export function GameShell(): React.ReactElement {
@@ -76,8 +87,6 @@ export function GameShell(): React.ReactElement {
   const [selectedTheater, setSelectedTheater] = useState<TheaterId>(TheaterId.BOOT_CAMP);
   const [armoryOpen, setArmoryOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<DockTab>('build');
-  const attachMinimap = useCallback((c: HTMLCanvasElement | null) => engineRef.current?.attachMinimap(c), []);
-  const minimapClick = useCallback((nx: number, ny: number) => engineRef.current?.focusCameraAt(nx, ny), []);
 
   // Mount isolated WebGL canvas and engine once
   useEffect(() => {
@@ -98,18 +107,38 @@ export function GameShell(): React.ReactElement {
       onHudUpdate: (snapshot) => {
         setHud(snapshot);
       },
+      onAudioPrefChanged: (musicMuted, sfxMuted) => {
+        setMeta((prev) => {
+          const next: MetaUpgradesState = {
+            ...prev,
+            musicMuted,
+            sfxMuted,
+          };
+          saveMetaState(next);
+          return next;
+        });
+      },
       onRunEnded: (result) => {
         setMeta((prev) => {
           const cleared =
             result.victory && !prev.clearedTheaters.includes(result.theaterId)
               ? [...prev.clearedTheaters, result.theaterId]
               : prev.clearedTheaters;
+          const nextRanks = { ...prev.theaterRanks };
+          if (result.victory) {
+            nextRanks[result.theaterId] = pickBetterRank(
+              prev.theaterRanks[result.theaterId],
+              result.grade.rank
+            );
+          }
           const next: MetaUpgradesState = {
             ...prev,
             warBonds: prev.warBonds + result.warBondsEarned,
             totalKills: prev.totalKills + result.kills,
             bestNightCleared: Math.max(prev.bestNightCleared, result.dayReached),
+            bestCombo: Math.max(prev.bestCombo, result.peakCombo),
             clearedTheaters: cleared,
+            theaterRanks: nextRanks,
           };
           saveMetaState(next);
           engine.updateMeta(next);
@@ -118,9 +147,6 @@ export function GameShell(): React.ReactElement {
       },
     });
     engineRef.current = engine;
-    if (process.env.NODE_ENV !== "production") {
-      (window as unknown as { __engine?: ApocalypseEngine }).__engine = engine;
-    }
 
     return () => {
       cancelled = true;
@@ -175,20 +201,13 @@ export function GameShell(): React.ReactElement {
       ? React.createElement(TitleOverlay, {
           selectedTheater,
           meta,
-          muted: hud.muted,
+          musicMuted: hud.musicMuted,
+          sfxMuted: hud.sfxMuted,
           onSelectTheater: handleSelectTheater,
           onStartMission: () => handleStartMission(selectedTheater),
           onOpenArmory: () => setArmoryOpen(true),
-          onToggleMute: () => engineRef.current?.toggleMute(),
-        })
-      : null,
-
-    // Cinematic banners, boss bar, kill streak, minimap
-    hud.screen === GameScreen.PLAYING || hud.screen === GameScreen.PAUSED
-      ? React.createElement(CombatOverlays, {
-          hud,
-          onAttachMinimap: attachMinimap,
-          onMinimapClick: minimapClick,
+          onToggleMusicMute: () => engineRef.current?.toggleMusicMute(),
+          onToggleSfxMute: () => engineRef.current?.toggleSfxMute(),
         })
       : null,
 
@@ -200,7 +219,10 @@ export function GameShell(): React.ReactElement {
           onChangeTab: setActiveTab,
           onStartNightEarly: () => engineRef.current?.startNightEarly(),
           onToggleCameraMode: () => engineRef.current?.toggleCameraMode(),
-          onToggleMute: () => engineRef.current?.toggleMute(),
+          onResetCamera: () => engineRef.current?.resetCamera(),
+          onToggleSlowMo: () => engineRef.current?.toggleSlowMo(),
+          onToggleMusicMute: () => engineRef.current?.toggleMusicMute(),
+          onToggleSfxMute: () => engineRef.current?.toggleSfxMute(),
           onTogglePause: () => engineRef.current?.togglePause(),
           onToggleDocked: () => engineRef.current?.toggleControlsDocked(),
           onSelectBuild: (type: StructureType | null) =>
@@ -216,7 +238,7 @@ export function GameShell(): React.ReactElement {
         })
       : null,
 
-    // Pause / Victory / Game Over Modal
+    // Pause / Victory / Game Over Modal (with S/A/B/C Star Rating Breakdown)
     React.createElement(GameModalOverlay, {
       hud,
       onResume: () => engineRef.current?.togglePause(),

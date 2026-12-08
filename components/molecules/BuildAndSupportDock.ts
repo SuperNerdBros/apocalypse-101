@@ -21,6 +21,7 @@ import {
   STRUCTURE_CATALOG,
   StructureType,
 } from '@/lib/game/types';
+import { PixelPortraitCanvas } from '@/components/atoms/PixelPortraitCanvas';
 import { ProgressBar } from '@/components/atoms/ProgressBar';
 import { TacticalButton } from '@/components/atoms/TacticalButton';
 
@@ -81,31 +82,40 @@ export function BuildAndSupportDock(
   if (isDirect && activeUnit) {
     return React.createElement(
       'div',
-      { className: 'pointer-events-auto mx-auto w-full max-w-[780px] flex flex-col items-center' },
+      { className: 'pointer-events-auto mx-auto w-full max-w-[820px] flex flex-col items-center' },
       React.createElement(
         'div',
         {
           className:
-            'w-full px-4 py-2.5 bg-[#0d1318]/92 border border-[#38bdf8]/40 rounded-md flex flex-wrap items-center justify-between gap-3',
+            'w-full px-3.5 py-2 bg-[#0d1318]/92 border border-[#38bdf8]/45 rounded-md flex flex-wrap items-center justify-between gap-3',
         },
         React.createElement(
           'div',
           { className: 'flex items-center gap-3' },
-          React.createElement(Crosshair, { className: 'w-4 h-4 text-[#38bdf8]' }),
+          React.createElement(PixelPortraitCanvas, {
+            portrait: activeUnit.portrait,
+            mood: activeUnit.hp < activeUnit.maxHp * 0.4 ? 'alert' : 'calm',
+            talking: false,
+            size: 40,
+          }),
           React.createElement(
             'div',
             { className: 'flex flex-col' },
             React.createElement(
-              'span',
-              { className: 'font-display font-bold text-sm text-white leading-tight' },
-              `${activeUnit.callsign} · ${activeUnit.weaponLabel} · ${rankLabel(activeUnit.rank)}`
+              'div',
+              { className: 'flex items-center gap-1.5' },
+              React.createElement(Crosshair, { className: 'w-3.5 h-3.5 text-[#38bdf8]' }),
+              React.createElement(
+                'span',
+                { className: 'font-display font-bold text-sm text-white leading-tight' },
+                `${activeUnit.callsign} · ${activeUnit.weaponLabel}`
+              )
             ),
             React.createElement(
               'span',
               { className: 'text-[11px] text-[#94a3b8]' },
-              `WASD Move · Hold LMB Fire · Space Special · Shift ${activeUnit.dashCooldown > 0 ? `Sprint (${activeUnit.dashCooldown.toFixed(1)}s)` : 'Sprint'} · 1-7 Swap`
-            ),
-            React.createElement(XpBar, { xp: activeUnit.xp, next: activeUnit.xpNext, rank: activeUnit.rank })
+              'WASD Move · LMB Fire · RMB Drag Orbit · Scroll Zoom · Space/RMB Special · R Reset'
+            )
           )
         ),
         React.createElement(
@@ -249,10 +259,10 @@ export function BuildAndSupportDock(
                   'span',
                   { className: 'text-[11px] text-[#94a3b8] hidden md:inline truncate' },
                   hud.selectedBuildType
-                    ? 'Left-Click green grid cell to build · Right-Click cancel'
+                    ? 'LMB Build · MMB Drag Pan · RMB Drag Orbit · RMB Click Cancel'
                     : hud.selectedFireSupport
-                    ? 'Left-Click battlefield to call strike · Right-Click cancel'
-                    : 'Right-Click ground to move unit · Double-Click unit or press V for Direct Control'
+                    ? 'LMB Call Strike · MMB Drag Pan · RMB Drag Orbit · RMB Click Cancel'
+                    : 'LMB/MMB Drag Pan · RMB Drag Orbit/Tilt · Scroll Zoom · RMB Click Move · R Reset'
                 )
           ),
 
@@ -340,10 +350,7 @@ export function BuildAndSupportDock(
                       React.createElement('span', { className: 'font-semibold truncate' }, u.callsign),
                       React.createElement(
                         'span',
-                        { className: 'font-mono text-[10px] text-[#94a3b8] flex items-center gap-1' },
-                        u.rank > 1
-                          ? React.createElement('span', { className: 'text-[#e8c66a]', title: rankLabel(u.rank) }, '★'.repeat(u.rank - 1))
-                          : null,
+                        { className: 'font-mono text-[10px] text-[#94a3b8]' },
                         u.hotkey
                       )
                     ),
@@ -432,20 +439,5 @@ export function BuildAndSupportDock(
               )
         )
       : null
-  );
-}
-
-const RANK_NAMES = ['Recruit', 'Private', 'Corporal', 'Sergeant', 'Veteran'];
-function rankLabel(rank: number): string {
-  return RANK_NAMES[Math.min(rank, RANK_NAMES.length) - 1] ?? 'Recruit';
-}
-
-function XpBar(props: { xp: number; next: number; rank: number }): React.ReactElement {
-  const max = props.rank >= RANK_NAMES.length;
-  const pct = max ? 100 : Math.min(100, (props.xp / Math.max(1, props.next)) * 100);
-  return React.createElement(
-    'div',
-    { className: 'mt-1 h-[3px] w-48 bg-white/10 rounded-full overflow-hidden', title: max ? 'Max rank' : `${props.xp}/${props.next} XP` },
-    React.createElement('div', { className: 'h-full bg-[#e8c66a] transition-all duration-300', style: { width: `${pct}%` } })
   );
 }

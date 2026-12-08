@@ -1,21 +1,24 @@
 import React from 'react';
-import { Award, Check, Play, Volume2, VolumeX } from 'lucide-react';
+import { Award, Check, Music, Play, Volume2, VolumeX } from 'lucide-react';
 import {
   MetaUpgradesState,
   THEATERS,
   TheaterId,
 } from '@/lib/game/types';
+import { RankBadge } from '@/components/atoms/RankBadge';
 import { TacticalButton } from '@/components/atoms/TacticalButton';
 import { TitleLockupSvg } from '@/components/atoms/TitleLockupSvg';
 
 export interface TitleOverlayProps {
   selectedTheater: TheaterId;
   meta: MetaUpgradesState;
-  muted: boolean;
+  musicMuted: boolean;
+  sfxMuted: boolean;
   onSelectTheater: (id: TheaterId) => void;
   onStartMission: () => void;
   onOpenArmory: () => void;
-  onToggleMute: () => void;
+  onToggleMusicMute: () => void;
+  onToggleSfxMute: () => void;
 }
 
 const THEATER_ORDER: TheaterId[] = [
@@ -28,11 +31,13 @@ export function TitleOverlay(props: TitleOverlayProps): React.ReactElement {
   const {
     selectedTheater,
     meta,
-    muted,
+    musicMuted,
+    sfxMuted,
     onSelectTheater,
     onStartMission,
     onOpenArmory,
-    onToggleMute,
+    onToggleMusicMute,
+    onToggleSfxMute,
   } = props;
 
   const currentTheater = THEATERS[selectedTheater];
@@ -47,34 +52,43 @@ export function TitleOverlay(props: TitleOverlayProps): React.ReactElement {
           'linear-gradient(95deg, rgba(9, 14, 19, 0.90) 0%, rgba(9, 14, 19, 0.68) 44%, rgba(9, 14, 19, 0.08) 78%, rgba(9, 14, 19, 0) 100%)',
       },
     },
-    // Top minimal row (sound toggle only)
+    // Top minimal row (Music & SFX toggles)
     React.createElement(
       'div',
-      { className: 'flex items-center justify-end pointer-events-auto' },
+      { className: 'flex items-center justify-end gap-2 pointer-events-auto' },
       React.createElement(TacticalButton, {
-        label: muted ? 'Audio Off' : 'Audio On',
-        icon: muted
-          ? React.createElement(VolumeX, { className: 'w-4 h-4' })
+        label: musicMuted ? 'Music Off' : 'Music On',
+        icon: React.createElement(Music, {
+          className: `w-4 h-4 ${musicMuted ? 'opacity-40' : 'text-[#38bdf8]'}`,
+        }),
+        variant: 'secondary',
+        size: 'sm',
+        onClick: onToggleMusicMute,
+      }),
+      React.createElement(TacticalButton, {
+        label: sfxMuted ? 'SFX Off' : 'SFX On',
+        icon: sfxMuted
+          ? React.createElement(VolumeX, { className: 'w-4 h-4 opacity-45' })
           : React.createElement(Volume2, { className: 'w-4 h-4' }),
         variant: 'secondary',
         size: 'sm',
-        onClick: onToggleMute,
+        onClick: onToggleSfxMute,
       })
     ),
 
     // Main left-aligned command block leaving right 45%+ open for live 3D coastal diorama
     React.createElement(
       'div',
-      { className: 'max-w-[540px] flex flex-col gap-6 pointer-events-auto my-auto' },
+      { className: 'max-w-[560px] flex flex-col gap-6 pointer-events-auto my-auto' },
       React.createElement(TitleLockupSvg, null),
 
       React.createElement(
         'p',
         { className: 'text-sm sm:text-base text-[#cbd5e1] leading-relaxed max-w-[48ch]' },
-        'Fortify one shared coastal base by day, hold back multi-vector night hordes, and zoom smoothly from tactical command straight into direct recruit, armor, patrol boat, or gunship control.'
+        'Fortify one shared coastal base by day, survive relentless night hordes through coastal storms, and drop straight into direct recruit, armor, patrol boat, or gunship control.'
       ),
 
-      // Theater / Campaign Act Selector
+      // Theater / Campaign Act Selector with saved S/A/B/C Star Ratings
       React.createElement(
         'div',
         { className: 'flex flex-col gap-2' },
@@ -95,13 +109,14 @@ export function TitleOverlay(props: TitleOverlayProps): React.ReactElement {
             const cfg = THEATERS[tid];
             const active = selectedTheater === tid;
             const cleared = meta.clearedTheaters.includes(tid);
+            const savedRank = meta.theaterRanks[tid];
             return React.createElement(
               'button',
               {
                 key: tid,
                 type: 'button',
                 onClick: () => onSelectTheater(tid),
-                className: `p-3 rounded-md border text-left flex flex-col gap-1 transition-colors cursor-pointer ${
+                className: `p-3 rounded-md border text-left flex flex-col justify-between gap-2 transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#1a2f3d] border-[#38bdf8] text-white'
                     : 'bg-[#0e151b]/90 border-white/12 hover:border-white/28 text-[#cbd5e1]'
@@ -109,22 +124,39 @@ export function TitleOverlay(props: TitleOverlayProps): React.ReactElement {
               },
               React.createElement(
                 'div',
-                { className: 'flex items-center justify-between text-[11px] font-mono text-[#fbbf24]' },
-                React.createElement('span', null, `${cfg.actLabel} · ${cfg.totalNights} Nights`),
-                cleared ? React.createElement(Check, { className: 'w-3.5 h-3.5 text-[#4ade80]' }) : null
+                { className: 'flex flex-col gap-1' },
+                React.createElement(
+                  'div',
+                  { className: 'flex items-center justify-between text-[11px] font-mono text-[#fbbf24]' },
+                  React.createElement('span', null, `${cfg.actLabel} · ${cfg.totalNights} Nights`),
+                  !savedRank && cleared
+                    ? React.createElement(Check, { className: 'w-3.5 h-3.5 text-[#4ade80]' })
+                    : null
+                ),
+                React.createElement(
+                  'span',
+                  { className: 'text-xs font-semibold leading-snug' },
+                  cfg.name
+                )
               ),
-              React.createElement(
-                'span',
-                { className: 'text-xs font-semibold leading-snug' },
-                cfg.name
-              )
+              savedRank
+                ? React.createElement(RankBadge, {
+                    rank: savedRank,
+                    size: 'sm',
+                    showStars: true,
+                  })
+                : React.createElement(
+                    'span',
+                    { className: 'text-[10px] font-mono text-white/35' },
+                    'Unrated'
+                  )
             );
           })
         ),
         React.createElement(
           'p',
           { className: 'text-xs text-[#94a3b8]' },
-          `${currentTheater.subtitle} · Completion reward +${currentTheater.bondReward} Bonds`
+          `${currentTheater.subtitle} · Clear reward +${currentTheater.bondReward} Bonds`
         )
       ),
 
@@ -159,9 +191,9 @@ export function TitleOverlay(props: TitleOverlayProps): React.ReactElement {
       },
       React.createElement('span', null, 'WASD Pan / Move'),
       React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),
-      React.createElement('span', null, 'Click Build / Fire'),
+      React.createElement('span', null, 'Click Build / Fire / Detonate Barrels'),
       React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),
-      React.createElement('span', null, 'Right-Click Order Squad'),
+      React.createElement('span', null, 'Shift Slow-Mo'),
       React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),
       React.createElement('span', null, 'V Direct Control'),
       React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),

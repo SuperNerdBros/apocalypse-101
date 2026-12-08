@@ -1,10 +1,15 @@
 import React from 'react';
 import {
+  Clock,
+  CloudRain,
+  Compass,
   Crosshair,
   Eye,
   Moon,
+  Music,
   Pause,
   Sun,
+  Sunset,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -13,6 +18,7 @@ import {
   DayPhase,
   GameHudSnapshot,
   THEATERS,
+  WeatherType,
 } from '@/lib/game/types';
 import { ProgressBar } from '@/components/atoms/ProgressBar';
 import { StatReadout } from '@/components/atoms/StatReadout';
@@ -22,32 +28,51 @@ export interface TopStatusStripProps {
   hud: GameHudSnapshot;
   onStartNightEarly: () => void;
   onToggleCameraMode: () => void;
-  onToggleMute: () => void;
+  onResetCamera: () => void;
+  onToggleSlowMo: () => void;
+  onToggleMusicMute: () => void;
+  onToggleSfxMute: () => void;
   onTogglePause: () => void;
 }
 
 export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
-  const { hud, onStartNightEarly, onToggleCameraMode, onToggleMute, onTogglePause } = props;
+  const {
+    hud,
+    onStartNightEarly,
+    onToggleCameraMode,
+    onResetCamera,
+    onToggleSlowMo,
+    onToggleMusicMute,
+    onToggleSfxMute,
+    onTogglePause,
+  } = props;
   const theater = THEATERS[hud.theaterId];
   const isNight = hud.phase === DayPhase.NIGHT;
   const isDirect = hud.cameraMode === CameraControlMode.DIRECT;
+
+  const weatherIcon =
+    hud.weather === WeatherType.STORM
+      ? React.createElement(CloudRain, { className: 'w-4 h-4 text-[#60a5fa]' })
+      : hud.weather === WeatherType.DUSK
+      ? React.createElement(Sunset, { className: 'w-4 h-4 text-[#fb923c]' })
+      : isNight
+      ? React.createElement(Moon, { className: 'w-4 h-4 text-[#38bdf8]' })
+      : React.createElement(Sun, { className: 'w-4 h-4 text-[#f59e0b]' });
 
   return React.createElement(
     'div',
     {
       className:
-        'pointer-events-auto w-full max-w-[1380px] mx-auto px-4 py-2 bg-[#0d1318]/92 border border-white/12 rounded-md flex items-center justify-between gap-4',
+        'pointer-events-auto w-full max-w-[1400px] mx-auto px-3.5 py-2 bg-[#0d1318]/92 border border-white/12 rounded-md flex items-center justify-between gap-3',
     },
-    // Left: Theater, Day & Phase Timer
+    // Left: Theater, Day, Weather & Phase Timer
     React.createElement(
       'div',
-      { className: 'flex items-center gap-3 min-w-0' },
+      { className: 'flex items-center gap-2.5 min-w-0' },
       React.createElement(
         'div',
         { className: 'flex items-center gap-2 shrink-0' },
-        isNight
-          ? React.createElement(Moon, { className: 'w-4 h-4 text-[#38bdf8]' })
-          : React.createElement(Sun, { className: 'w-4 h-4 text-[#f59e0b]' }),
+        weatherIcon,
         React.createElement(
           'span',
           { className: 'font-display font-bold text-sm tracking-wide text-white whitespace-nowrap' },
@@ -57,10 +82,10 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
       React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),
       React.createElement(
         'span',
-        { className: 'text-xs text-[#94a3b8] truncate hidden md:inline' },
+        { className: 'text-xs text-[#94a3b8] truncate hidden xl:inline' },
         `${theater.actLabel}: ${theater.name}`
       ),
-      React.createElement('span', { className: 'text-white/25 hidden md:inline', 'aria-hidden': true }, '·'),
+      React.createElement('span', { className: 'text-white/25 hidden xl:inline', 'aria-hidden': true }, '·'),
       isNight
         ? React.createElement(StatReadout, {
             label: 'Hostiles',
@@ -69,9 +94,9 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
           })
         : React.createElement(
             'div',
-            { className: 'flex items-center gap-2.5' },
+            { className: 'flex items-center gap-2' },
             React.createElement(StatReadout, {
-              label: 'Dusk',
+              label: hud.weather === WeatherType.DUSK ? 'Dusk' : 'Prep',
               value: `${hud.phaseTimer}s`,
               accentClass: 'text-[#fbbf24]',
             }),
@@ -87,10 +112,10 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
     // Center: Command HQ Integrity + Resources
     React.createElement(
       'div',
-      { className: 'flex items-center gap-5 shrink-0' },
+      { className: 'flex items-center gap-4 shrink-0' },
       React.createElement(
         'div',
-        { className: 'flex flex-col gap-1 w-32 sm:w-40' },
+        { className: 'flex flex-col gap-1 w-28 sm:w-36' },
         React.createElement(
           'div',
           { className: 'flex items-center justify-between text-[11px]' },
@@ -110,7 +135,7 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
       ),
       React.createElement(
         'div',
-        { className: 'flex items-center gap-4' },
+        { className: 'flex items-center gap-3.5' },
         React.createElement(StatReadout, {
           label: 'Supplies',
           value: hud.supplies,
@@ -130,12 +155,21 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
       )
     ),
 
-    // Right: View Mode, Sound & Pause
+    // Right: Slow-Mo, View Mode, Music/SFX & Pause
     React.createElement(
       'div',
       { className: 'flex items-center gap-1.5 shrink-0' },
       React.createElement(TacticalButton, {
-        label: isDirect ? 'Tactical View' : 'Direct Control',
+        label: hud.slowMoActive ? 'Slow-Mo On' : 'Slow-Mo',
+        hotkey: 'Shift',
+        icon: React.createElement(Clock, { className: 'w-3.5 h-3.5' }),
+        variant: hud.slowMoActive ? 'active' : 'secondary',
+        size: 'sm',
+        title: 'Toggle Tactical Slow-Mo (0.25x Speed)',
+        onClick: onToggleSlowMo,
+      }),
+      React.createElement(TacticalButton, {
+        label: isDirect ? 'Tactical' : 'Direct',
         hotkey: 'V',
         icon: isDirect
           ? React.createElement(Eye, { className: 'w-3.5 h-3.5' })
@@ -145,13 +179,29 @@ export function TopStatusStrip(props: TopStatusStripProps): React.ReactElement {
         onClick: onToggleCameraMode,
       }),
       React.createElement(TacticalButton, {
-        icon: hud.muted
-          ? React.createElement(VolumeX, { className: 'w-4 h-4' })
+        icon: React.createElement(Compass, { className: 'w-4 h-4' }),
+        variant: 'ghost',
+        size: 'sm',
+        title: 'Reset Camera Angle & Center (R)',
+        onClick: onResetCamera,
+      }),
+      React.createElement(TacticalButton, {
+        icon: React.createElement(Music, {
+          className: `w-4 h-4 ${hud.musicMuted ? 'opacity-35' : 'text-[#38bdf8]'}`,
+        }),
+        variant: 'ghost',
+        size: 'sm',
+        title: hud.musicMuted ? 'Unmute Music' : 'Mute Music',
+        onClick: onToggleMusicMute,
+      }),
+      React.createElement(TacticalButton, {
+        icon: hud.sfxMuted
+          ? React.createElement(VolumeX, { className: 'w-4 h-4 opacity-45' })
           : React.createElement(Volume2, { className: 'w-4 h-4' }),
         variant: 'ghost',
         size: 'sm',
-        title: hud.muted ? 'Unmute Audio' : 'Mute Audio',
-        onClick: onToggleMute,
+        title: hud.sfxMuted ? 'Unmute SFX' : 'Mute SFX',
+        onClick: onToggleSfxMute,
       }),
       React.createElement(TacticalButton, {
         icon: React.createElement(Pause, { className: 'w-4 h-4' }),

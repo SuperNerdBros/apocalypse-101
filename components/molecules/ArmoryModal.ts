@@ -130,7 +130,7 @@ export function ArmoryModal(props: ArmoryModalProps): React.ReactElement {
         React.createElement(
           'span',
           { className: 'font-mono tabular-nums' },
-          `Career Eliminations: ${meta.totalKills} · Best Night: ${meta.bestNightCleared}`
+          `Eliminations: ${meta.totalKills} · Best Night: ${meta.bestNightCleared} · Best Streak: ${meta.bestCombo}x`
         ),
         React.createElement(TacticalButton, {
           label: 'Done',

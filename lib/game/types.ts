@@ -57,6 +57,23 @@ export enum ZombieType {
   PACK_ALPHA = 'PACK_ALPHA',
 }
 
+export enum WeatherType {
+  CLEAR = 'CLEAR',
+  DUSK = 'DUSK',
+  STORM = 'STORM',
+}
+
+export type MissionRank = 'S' | 'A' | 'B' | 'C';
+
+export type PortraitId =
+  | 'miller'
+  | 'ops'
+  | 'reyes'
+  | 'brooks'
+  | 'vance'
+  | 'kova'
+  | 'pilot';
+
 export interface TheaterConfig {
   id: TheaterId;
   actLabel: string;
@@ -70,8 +87,10 @@ export interface TheaterConfig {
   sandTint: number;
   waterTint: number;
   skyDay: number;
+  skyDusk: number;
   skyNight: number;
   fogDay: number;
+  fogDusk: number;
   fogNight: number;
   bondReward: number;
 }
@@ -116,19 +135,39 @@ export interface CurriculumModule {
 
 export interface MetaUpgradesState {
   warBonds: number;
-  fortificationLevel: number; // +15% structure & HQ HP per level (max 4)
-  logisticsLevel: number; // +40 starting supplies & +10 munitions per level (max 4)
-  navalGunneryLevel: number; // -12% fire support cooldown & +15% blast damage (max 4)
-  squadRigLevel: number; // +15% recruit & vehicle damage/speed (max 4)
+  fortificationLevel: number;
+  logisticsLevel: number;
+  navalGunneryLevel: number;
+  squadRigLevel: number;
   bestNightCleared: number;
   totalKills: number;
+  bestCombo: number;
   clearedTheaters: TheaterId[];
+  theaterRanks: Partial<Record<TheaterId, MissionRank>>;
+  musicMuted: boolean;
+  sfxMuted: boolean;
+}
+
+export interface MissionGradeBreakdown {
+  rank: MissionRank;
+  stars: number; // 1 to 3 (S = 3 gold + S seal)
+  totalScore: number;
+  hqScore: number;
+  hqPercent: number;
+  scavengeScore: number;
+  cratesCollected: number;
+  cratesSpawned: number;
+  combatScore: number;
+  peakCombo: number;
+  barrelKills: number;
+  rankBonusBonds: number;
 }
 
 export interface UnitHudSummary {
   id: string;
   callsign: string;
   role: UnitRole;
+  portrait: PortraitId;
   hotkey: string;
   hp: number;
   maxHp: number;
@@ -140,24 +179,6 @@ export interface UnitHudSummary {
   abilityCooldown: number;
   abilityMaxCooldown: number;
   weaponLabel: string;
-  rank: number;
-  xp: number;
-  xpNext: number;
-  dashCooldown: number;
-}
-
-export interface BannerEvent {
-  id: number;
-  kicker: string;
-  title: string;
-  subtitle: string;
-  tone: 'night' | 'dawn' | 'boss' | 'unlock' | 'victory';
-}
-
-export interface BossHud {
-  name: string;
-  hp: number;
-  maxHp: number;
 }
 
 export interface SelectedStructureSummary {
@@ -177,8 +198,21 @@ export interface SelectedStructureSummary {
 export interface RadioAlert {
   id: number;
   speaker: string;
+  portrait: PortraitId;
+  mood: 'calm' | 'alert' | 'victory';
   message: string;
   tone: 'info' | 'warning' | 'success' | 'support';
+  talking: boolean;
+}
+
+export interface FloatingPopupHud {
+  id: number;
+  x: number;
+  y: number;
+  text: string;
+  tone: 'hit' | 'crit' | 'heal' | 'supply' | 'blast';
+  opacity: number;
+  scale: number;
 }
 
 export interface GameHudSnapshot {
@@ -187,8 +221,11 @@ export interface GameHudSnapshot {
   day: number;
   totalNights: number;
   phase: DayPhase;
+  weather: WeatherType;
   phaseTimer: number;
   phaseDuration: number;
+  slowMoActive: boolean;
+  timeScale: number;
   hqHp: number;
   hqMaxHp: number;
   supplies: number;
@@ -197,7 +234,16 @@ export interface GameHudSnapshot {
   waveZombiesRemaining: number;
   waveZombiesTotal: number;
   kills: number;
+  comboCount: number;
+  comboTimer: number;
+  peakCombo: number;
   cratesRemaining: number;
+  cratesCollected: number;
+  barrelsRemaining: number;
+  bossActive: boolean;
+  bossName: string;
+  bossHp: number;
+  bossMaxHp: number;
   cameraMode: CameraControlMode;
   selectedUnitId: string;
   selectedBuildType: StructureType | null;
@@ -207,13 +253,11 @@ export interface GameHudSnapshot {
   units: UnitHudSummary[];
   curriculum: CurriculumModule;
   radioAlert: RadioAlert | null;
-  muted: boolean;
+  floatingPopups: FloatingPopupHud[];
+  lastGrade: MissionGradeBreakdown | null;
+  musicMuted: boolean;
+  sfxMuted: boolean;
   controlsDocked: boolean;
-  banner: BannerEvent | null;
-  boss: BossHud | null;
-  combo: number;
-  comboTimer: number;
-  bestCombo: number;
 }
 
 export const THEATERS: Record<TheaterId, TheaterConfig> = {
@@ -221,55 +265,61 @@ export const THEATERS: Record<TheaterId, TheaterConfig> = {
     id: TheaterId.BOOT_CAMP,
     actLabel: 'Act I',
     name: 'Camp Valiant Boot Camp',
-    subtitle: 'Coastal training compound breach & beachhead extraction',
+    subtitle: 'Coastal training compound, watchtowers & beachhead extraction',
     totalNights: 4,
-    startingSupplies: 240,
-    startingMunitions: 80,
+    startingSupplies: 260,
+    startingMunitions: 90,
     difficultyScale: 1.0,
-    groundTint: 0x5e7a3a,
-    sandTint: 0xcdb68a,
-    waterTint: 0x1f5f7a,
-    skyDay: 0x4a7fb8,
-    skyNight: 0x05070f,
-    fogDay: 0xb3c5d3,
-    fogNight: 0x0b1020,
+    groundTint: 0x7b8868,
+    sandTint: 0xcab896,
+    waterTint: 0x16445c,
+    skyDay: 0x89aec9,
+    skyDusk: 0xb86e4c,
+    skyNight: 0x0b1526,
+    fogDay: 0x9eb8cc,
+    fogDusk: 0xa6644a,
+    fogNight: 0x0b1424,
     bondReward: 120,
   },
   [TheaterId.LA_COAST]: {
     id: TheaterId.LA_COAST,
     actLabel: 'Act II',
     name: 'Los Angeles Carrier Coast',
-    subtitle: 'Harbor causeway defense with offshore carrier task force',
+    subtitle: 'Container harbor causeway & pier crane with offshore task force',
     totalNights: 5,
-    startingSupplies: 280,
-    startingMunitions: 100,
-    difficultyScale: 1.28,
-    groundTint: 0x7a7d45,
-    sandTint: 0xd4bd90,
-    waterTint: 0x1d5a80,
-    skyDay: 0x5487bd,
-    skyNight: 0x070712,
-    fogDay: 0xd6cbb8,
-    fogNight: 0x141022,
-    bondReward: 180,
+    startingSupplies: 300,
+    startingMunitions: 110,
+    difficultyScale: 1.26,
+    groundTint: 0x828478,
+    sandTint: 0xc8b58f,
+    waterTint: 0x133d57,
+    skyDay: 0x93b2c9,
+    skyDusk: 0xc46b47,
+    skyNight: 0x0c1322,
+    fogDay: 0xa7bccb,
+    fogDusk: 0xb06348,
+    fogNight: 0x0b1220,
+    bondReward: 185,
   },
   [TheaterId.FLORIDA_BEACH]: {
     id: TheaterId.FLORIDA_BEACH,
     actLabel: 'Act III',
     name: 'Florida Barrier Beachhead',
-    subtitle: 'Barrier island perimeter against apex amphibious hordes',
+    subtitle: 'Tropical island causeway, lifeguard towers & apex surf waves',
     totalNights: 6,
-    startingSupplies: 320,
-    startingMunitions: 120,
-    difficultyScale: 1.55,
-    groundTint: 0x4f7a3a,
-    sandTint: 0xe3d3ac,
-    waterTint: 0x1a7a8a,
-    skyDay: 0x3f84c4,
-    skyNight: 0x040a14,
-    fogDay: 0xbfd6e0,
-    fogNight: 0x0a1622,
-    bondReward: 260,
+    startingSupplies: 340,
+    startingMunitions: 130,
+    difficultyScale: 1.52,
+    groundTint: 0x6f845e,
+    sandTint: 0xd9cba8,
+    waterTint: 0x125a6e,
+    skyDay: 0x7fb0cf,
+    skyDusk: 0xc77450,
+    skyNight: 0x091728,
+    fogDay: 0x96bdd4,
+    fogDusk: 0xb56d4e,
+    fogNight: 0x091626,
+    bondReward: 265,
   },
 };
 
@@ -282,7 +332,7 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 35,
     costMunitions: 0,
     upgradeCostBase: 45,
-    maxHp: 320,
+    maxHp: 340,
     range: 0,
     damage: 0,
     fireRate: 0,
@@ -298,10 +348,10 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 45,
     costMunitions: 10,
     upgradeCostBase: 55,
-    maxHp: 180,
-    range: 2.8,
-    damage: 18,
-    fireRate: 1.2,
+    maxHp: 190,
+    range: 2.9,
+    damage: 20,
+    fireRate: 1.25,
     unlockDay: 1,
     hotkey: 'X',
     description: 'Slows sprinters 55% and shreds foot hordes.',
@@ -314,10 +364,10 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 85,
     costMunitions: 15,
     upgradeCostBase: 90,
-    maxHp: 280,
-    range: 17,
-    damage: 16,
-    fireRate: 5.2,
+    maxHp: 290,
+    range: 17.5,
+    damage: 17,
+    fireRate: 5.4,
     unlockDay: 1,
     hotkey: 'C',
     description: 'Automated twin .50-cal nest with rapid suppression.',
@@ -330,13 +380,13 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 120,
     costMunitions: 30,
     upgradeCostBase: 115,
-    maxHp: 220,
-    range: 29,
-    damage: 78,
-    fireRate: 0.42,
+    maxHp: 230,
+    range: 29.5,
+    damage: 82,
+    fireRate: 0.44,
     unlockDay: 2,
     hotkey: 'R',
-    description: 'High-arc explosive shells with 4.5m splash blast.',
+    description: 'High-arc explosive shells with 4.6m splash blast.',
   },
   [StructureType.SEARCHLIGHT]: {
     type: StructureType.SEARCHLIGHT,
@@ -346,13 +396,13 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 65,
     costMunitions: 10,
     upgradeCostBase: 70,
-    maxHp: 190,
-    range: 22,
+    maxHp: 200,
+    range: 22.5,
     damage: 0,
     fireRate: 0,
     unlockDay: 2,
     hotkey: 'T',
-    description: 'Illuminates night lanes; lit foes take +30% damage.',
+    description: 'Illuminates night lanes; lit foes take +35% crit damage.',
   },
   [StructureType.AMMO_DEPOT]: {
     type: StructureType.AMMO_DEPOT,
@@ -362,8 +412,8 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 95,
     costMunitions: 0,
     upgradeCostBase: 95,
-    maxHp: 240,
-    range: 12,
+    maxHp: 250,
+    range: 12.5,
     damage: 0,
     fireRate: 0,
     unlockDay: 1,
@@ -378,7 +428,7 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 110,
     costMunitions: 20,
     upgradeCostBase: 105,
-    maxHp: 210,
+    maxHp: 220,
     range: 0,
     damage: 0,
     fireRate: 0,
@@ -394,8 +444,8 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureSpec> = {
     costSupplies: 80,
     costMunitions: 0,
     upgradeCostBase: 85,
-    maxHp: 210,
-    range: 14,
+    maxHp: 220,
+    range: 14.5,
     damage: 0,
     fireRate: 0,
     unlockDay: 1,
@@ -410,36 +460,36 @@ export const FIRE_SUPPORT_CATALOG: Record<FireSupportType, FireSupportSpec> = {
     name: 'Carrier F/A-18 Strike',
     shortName: 'Air Strike',
     costMunitions: 35,
-    cooldown: 22,
-    radius: 8.5,
-    damage: 260,
+    cooldown: 21,
+    radius: 8.8,
+    damage: 270,
     unlockDay: 1,
     hotkey: 'F',
-    description: 'Twin carrier jets drop precision cluster ordnance.',
+    description: 'Launches twin jets from the carrier for precision strikes.',
   },
   [FireSupportType.DESTROYER_SALVO]: {
     type: FireSupportType.DESTROYER_SALVO,
     name: 'Destroyer 5" Salvo',
     shortName: 'Naval Salvo',
     costMunitions: 50,
-    cooldown: 30,
-    radius: 11.5,
-    damage: 340,
+    cooldown: 28,
+    radius: 11.8,
+    damage: 360,
     unlockDay: 2,
     hotkey: 'G',
-    description: 'Offshore destroyer fires 4 heavy shells from sea.',
+    description: 'Offshore destroyer fires 4 heavy shells across the lane.',
   },
   [FireSupportType.NAPALM_RUN]: {
     type: FireSupportType.NAPALM_RUN,
     name: 'Incendiary Napalm Pass',
     shortName: 'Napalm Run',
     costMunitions: 45,
-    cooldown: 26,
-    radius: 9.5,
-    damage: 185,
+    cooldown: 25,
+    radius: 9.8,
+    damage: 195,
     unlockDay: 3,
     hotkey: 'B',
-    description: 'Scorches a corridor with lingering fire damage.',
+    description: 'Scorches a corridor with lingering blazing fire.',
   },
 };
 
@@ -448,29 +498,37 @@ export const CURRICULUM_MODULES: CurriculumModule[] = [
     day: 1,
     code: 'Module 101',
     title: 'Small Arms & Fortifications',
-    briefing: 'Breach at Camp Valiant. Build barricades & HMG nests, grab supply crates, and hold Night 1.',
-    objectiveHint: 'Place structures on the grid, click crates with squad, or press [V] for direct control.',
+    briefing:
+      'Breach at Camp Valiant! Build HMG bunkers, grab supply crates, and shoot red fuel barrels to ambush Night 1.',
+    objectiveHint:
+      'Fortify perimeter · Shoot red fuel barrels in night waves · Press [Shift] for Tactical Slow-Mo.',
   },
   {
     day: 2,
     code: 'Module 102',
     title: 'Crew Weapons & Chokepoints',
-    briefing: 'Sprinters and Spitters inbound. Mortar Pits, Searchlights & Destroyer Salvos are cleared.',
-    objectiveHint: 'Light up dark approaches with Searchlights and shell packs with Mortars.',
+    briefing:
+      'Sprinters and Spitters inbound! Mortar Pits, Searchlights, and Destroyer Naval Salvos are authorized.',
+    objectiveHint:
+      'Searchlights add +35% crit damage at night · Use [Shift] Slow-Mo to place precision strikes.',
   },
   {
     day: 3,
     code: 'Module 103',
     title: 'Armour, Boats & Rotary Support',
-    briefing: 'IFV Tank, Littoral Patrol Boat & Gunship Chopper deployed. Armored Breachers detected.',
-    objectiveHint: 'Press [5] Tank, [6] Patrol Boat, or [7] Gunship — press [V] to pilot directly.',
+    briefing:
+      'Ironclad IFV, Razorback Patrol Boat & Valkyrie Gunship online! Armored Breachers sighted.',
+    objectiveHint:
+      'Press [5] Tank, [6] Patrol Boat, or [7] Gunship · Press [V] to pilot directly.',
   },
   {
     day: 4,
     code: 'Module 104',
     title: 'Combined Arms & Apex Defense',
-    briefing: 'Full Carrier Task Force fire support authorized. Expect multi-vector waves and Pack Alpha.',
-    objectiveHint: 'Coordinate Air Strikes [F], Naval Salvos [G], and Napalm [B] to break the siege.',
+    briefing:
+      'Night Squall approaching! Pack Alpha detected—coordinate Air Strikes, Naval Salvos & Napalm!',
+    objectiveHint:
+      'Chain barrel blasts + Searchlights + Slow-Mo [Shift] to topple the Pack Alpha boss.',
   },
 ];
 

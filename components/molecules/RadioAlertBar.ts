@@ -1,6 +1,7 @@
 import React from 'react';
 import { Radio } from 'lucide-react';
-import { GameHudSnapshot } from '@/lib/game/types';
+import { GameHudSnapshot, PortraitId } from '@/lib/game/types';
+import { PixelPortraitCanvas } from '@/components/atoms/PixelPortraitCanvas';
 
 export interface RadioAlertBarProps {
   hud: GameHudSnapshot;
@@ -10,12 +11,22 @@ export function RadioAlertBar(props: RadioAlertBarProps): React.ReactElement {
   const { hud } = props;
   const alert = hud.radioAlert;
 
-  const speaker = alert ? alert.speaker : `${hud.curriculum.code} · ${hud.curriculum.title}`;
+  const portrait: PortraitId = alert ? alert.portrait : 'miller';
+  const mood: 'calm' | 'alert' | 'victory' = alert ? alert.mood : 'calm';
+  const talking = alert ? alert.talking : false;
+
+  const speaker = alert
+    ? alert.speaker
+    : `${hud.curriculum.code} · ${hud.curriculum.title}`;
+
+  const extraIntelParts: string[] = [];
+  if (hud.cratesRemaining > 0) extraIntelParts.push(`${hud.cratesRemaining} crates`);
+  if (hud.barrelsRemaining > 0) extraIntelParts.push(`${hud.barrelsRemaining} fuel barrels`);
+  const extraIntel = extraIntelParts.length > 0 ? ` (${extraIntelParts.join(' · ')})` : '';
+
   const message = alert
     ? alert.message
-    : hud.cratesRemaining > 0
-    ? `${hud.curriculum.objectiveHint} (${hud.cratesRemaining} crates remaining)`
-    : hud.curriculum.objectiveHint;
+    : `${hud.curriculum.objectiveHint}${extraIntel}`;
 
   const speakerTone = !alert
     ? 'text-[#fbbf24]'
@@ -27,23 +38,44 @@ export function RadioAlertBar(props: RadioAlertBarProps): React.ReactElement {
     ? 'text-[#38bdf8]'
     : 'text-[#fbbf24]';
 
+  const borderTone =
+    alert?.tone === 'warning'
+      ? 'border-[#ef4444]/40'
+      : alert?.tone === 'support'
+      ? 'border-[#38bdf8]/40'
+      : alert?.tone === 'success'
+      ? 'border-[#22c55e]/40'
+      : 'border-white/12';
+
   return React.createElement(
     'div',
     {
-      className:
-        'pointer-events-none mx-auto max-w-[780px] px-3.5 py-1.5 bg-[#0d1318]/86 border border-white/10 rounded-md flex items-center gap-2.5 text-xs',
+      className: `pointer-events-none mx-auto max-w-[820px] px-2.5 py-1.5 bg-[#0d1318]/90 border ${borderTone} rounded-md flex items-center gap-3`,
     },
-    React.createElement(Radio, { className: `w-3.5 h-3.5 shrink-0 ${speakerTone}` }),
+    React.createElement(PixelPortraitCanvas, {
+      portrait,
+      mood,
+      talking,
+      size: 42,
+    }),
     React.createElement(
-      'span',
-      { className: `font-semibold whitespace-nowrap shrink-0 ${speakerTone}` },
-      speaker
-    ),
-    React.createElement('span', { className: 'text-white/25', 'aria-hidden': true }, '·'),
-    React.createElement(
-      'span',
-      { className: 'text-[#cbd5e1] truncate' },
-      message
+      'div',
+      { className: 'flex flex-col min-w-0 gap-0.5' },
+      React.createElement(
+        'div',
+        { className: 'flex items-center gap-1.5 text-[11px]' },
+        React.createElement(Radio, { className: `w-3 h-3 shrink-0 ${speakerTone}` }),
+        React.createElement(
+          'span',
+          { className: `font-display font-bold tracking-wide whitespace-nowrap ${speakerTone}` },
+          speaker
+        )
+      ),
+      React.createElement(
+        'p',
+        { className: 'text-xs text-[#e2e8f0] leading-snug line-clamp-1' },
+        message
+      )
     )
   );
 }
